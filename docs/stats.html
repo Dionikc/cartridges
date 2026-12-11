@@ -146,7 +146,7 @@
           const value = column.value(item);
           if (column.link) {
             const link = document.createElement('a');
-            link.href = `./cards.html?view=registry&id=${encodeURIComponent(value)}`;
+            link.href = `./directories.html?tab=cartridges&search=${encodeURIComponent(value)}`;
             link.textContent = String(value);
             cell.append(link);
           } else cell.textContent = String(value);

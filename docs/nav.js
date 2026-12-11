@@ -3,12 +3,11 @@ import { call, getSession, logout } from './api.js';
 export const MENU_ITEMS = [
   { id: 'scan', label: 'Скан QR', icon: '▦', href: './scan.html', description: 'Обробити наступну дію картриджа', featured: true },
   { id: 'add', label: 'Додати + Друк QR', icon: '＋', href: './add.html', description: 'Зареєструвати картриджі й підготувати етикетки' },
-  { id: 'work', label: 'Реєстр картриджів', icon: '↻', href: './cards.html?view=work', view: 'work', countKey: 'work', description: 'Картриджі, що зараз перебувають на заправці' },
+  { id: 'work', label: 'Картриджі на заправці', icon: '↻', href: './cards.html?view=work', view: 'work', countKey: 'work', description: 'Картриджі, що зараз перебувають на заправці' },
   { id: 'ready', label: 'На видачу', icon: '✓', href: './ready.html', countKey: 'ready', description: 'Картриджі, що повернулися із заправки' },
   { id: 'stats', label: 'Статистика', icon: '▥', href: './stats.html', description: 'Заправки, витрати й середній час за періодом' },
   { id: 'journal', label: 'Журнал', icon: '≡', href: './journal.html', description: 'Історія змін і дій користувачів' },
-  { id: 'directories', label: 'Довідники', icon: '⌘', href: './directories.html', description: 'Ціни, відділи й користувачі' },
-  { id: 'registry', label: 'Зареєстровані', icon: '▤', href: './cards.html?view=registry', view: 'registry', countKey: 'total', description: 'Реєстр картриджів усіх статусів' }
+  { id: 'directories', label: 'Довідники', icon: '⌘', href: './directories.html', description: 'Ціни, відділи, користувачі й повний список картриджів' }
 ];
 
 function appUrl(path) { return new URL(path, import.meta.url).href; }
@@ -74,6 +73,27 @@ export function applyCounts(counts, updatedAt = Date.now()) {
   });
 }
 
+// Same rules as backend countsFromRows_(): rows without ID are skipped, status is trimmed.
+export function countsFromCartridges(items) {
+  const counts = { stock: 0, work: 0, ready: 0, issued: 0, total: 0 };
+  (Array.isArray(items) ? items : []).forEach(item => {
+    if (!item || !String(item.id || '').trim()) return;
+    const status = String(item.status || '').trim();
+    if (!status) return;
+    counts.total++;
+    if (status === 'на складі' || status === 'зареєстровано') counts.stock++;
+    else if (status === 'на заправці') counts.work++;
+    else if (status === 'заправлений на складі') counts.ready++;
+    else if (status === 'виданий') counts.issued++;
+  });
+  return counts;
+}
+
+// Call after a fresh listCartridges response so badges equal the list rows.
+export function applyCountsFromList(items) {
+  applyCounts(countsFromCartridges(items));
+}
+
 function readCountsCache() {
   const stores = [];
   try { stores.push(localStorage); } catch (_) { /* Storage may be blocked. */ }
@@ -112,7 +132,7 @@ function makeNavigation() {
   inner.className = 'app-nav-inner';
   const currentPage = window.location.pathname.split('/').pop() || 'index.html';
   const requestedView = new URLSearchParams(window.location.search).get('view');
-  const currentView = ['registry', 'work'].includes(requestedView) ? requestedView : currentPage === 'cards.html' ? 'registry' : '';
+  const currentView = currentPage === 'cards.html' ? 'work' : requestedView || '';
 
   const brand = document.createElement('a');
   brand.className = 'app-brand' + (currentPage === 'index.html' ? ' is-active' : '');

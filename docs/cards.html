@@ -4,7 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b1017">
-  <title>Зареєстровані — Облік картриджів</title>
+  <title>Картриджі на заправці — Облік картриджів</title>
+  <script>
+    // Окремий пункт «Зареєстровані» прибрано: повний список тепер у Довідниках → Картриджі.
+    (function () {
+      var p = new URLSearchParams(location.search);
+      if (p.get('view') === 'work') return;
+      var q = p.get('id') || p.get('search') || '';
+      location.replace('./directories.html?tab=cartridges' + (q ? '&search=' + encodeURIComponent(q) : ''));
+    })();
+  </script>
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
@@ -12,7 +21,7 @@
   <main class="page page-wide cards-page">
     <section class="dashboard-heading">
       <p class="eyebrow" id="view-eyebrow">Облік</p>
-      <h1 id="page-title">Зареєстровані</h1>
+      <h1 id="page-title">Картриджі на заправці</h1>
       <p class="muted">Пошук, фільтри, історія та ручне редагування карток.</p>
     </section>
 
@@ -32,7 +41,7 @@
       <table class="data-table cards-table">
         <thead><tr>
           <th>ID</th><th>Найменування</th><th>Відділення</th><th>Чий картридж</th><th>Статус</th>
-          <th id="cycle-column-heading">Оновлено</th><th id="refill-count-heading" class="hidden">Заправок</th>
+          <th id="sent-column-heading">Дата відправки</th><th id="cycle-column-heading" class="numeric">Днів на заправці</th><th id="refill-count-heading" class="hidden">Заправок</th>
         </tr></thead>
         <tbody id="cards-body"></tbody>
       </table>
@@ -83,6 +92,7 @@
   <script type="module">
     import { call, getSession, displayActionName } from './api.js';
     import { normalizeId } from './scanner.js';
+    import { applyCountsFromList } from './nav.js';
 
     const STATUSES = ['на складі', 'на заправці', 'заправлений на складі', 'виданий'];
     const FILTER_STATUSES = ['на заправці', 'заправлений на складі', 'виданий'];
@@ -92,7 +102,7 @@
     const requestedView = params.get('view');
     const view = ['registry', 'work'].includes(requestedView) ? requestedView : 'registry';
     const defaultStatus = view === 'work' ? 'на заправці' : '';
-    const titles = { registry: ['Зареєстровані', 'Реєстр усіх картриджів'], work: ['Реєстр картриджів', 'На заправці'] };
+    const titles = { registry: ['Картриджі на заправці', 'На заправці'], work: ['Картриджі на заправці', 'На заправці'] };
     let cartridges = [];
     let filtered = [];
     let visibleCount = PAGE_SIZE;
@@ -132,7 +142,10 @@
     }
     function updateCycleColumnHeading() {
       const mode = selectedMode();
-      document.querySelector('#cycle-column-heading').textContent = mode === 'work' ? 'Днів на заправці' : mode === 'ready' ? 'Дата повернення' : 'Оновлено';
+      const heading = document.querySelector('#cycle-column-heading');
+      heading.textContent = mode === 'work' ? 'Днів на заправці' : mode === 'ready' ? 'Дата повернення' : 'Оновлено';
+      heading.classList.toggle('numeric', mode === 'work');
+      document.querySelector('#sent-column-heading').classList.toggle('hidden', mode !== 'work');
     }
     updateCycleColumnHeading();
 
@@ -150,6 +163,10 @@
       if (!value) return null;
       const date = new Date(value);
       return Number.isNaN(date.getTime()) ? null : date;
+    }
+    function formatDay(value) {
+      const date = dateValue(value);
+      return date ? date.toLocaleDateString('uk-UA') : '—';
     }
     function formatDate(value) {
       const date = dateValue(value);
@@ -199,9 +216,15 @@
       row.setAttribute('role', 'button');
       row.setAttribute('aria-label', `Відкрити картку ${item.id}`);
       row.append(makeCell('ID', item.id), makeCell('Найменування', item.name), makeCell('Відділення', item.department),
-        makeCell('Чий картридж', item.comment), makeCell('Статус', statusBadge(item.status)),
-        makeCell(selectedMode() === 'work' ? 'Днів на заправці' : selectedMode() === 'ready' ? 'Дата повернення' : 'Оновлено',
-          selectedMode() === 'work' ? (daysInWork(item) === null ? '—' : `${daysInWork(item)} дн.`) : selectedMode() === 'ready' ? formatDate(item.returnedAt) : formatDate(item.updatedAt)));
+        makeCell('Чий картридж', item.comment), makeCell('Статус', statusBadge(item.status)));
+      if (selectedMode() === 'work') {
+        const days = makeCell('Днів на заправці', daysInWork(item) === null ? '—' : `${daysInWork(item)} дн.`);
+        days.classList.add('numeric');
+        row.append(makeCell('Дата відправки', formatDay(item.sentAt)), days);
+      } else {
+        row.append(makeCell(selectedMode() === 'ready' ? 'Дата повернення' : 'Оновлено',
+          selectedMode() === 'ready' ? formatDate(item.returnedAt) : formatDate(item.updatedAt)));
+      }
       if (view === 'registry') row.append(makeCell('Заправок', Number(item.refillCount) || 0));
       row.addEventListener('click', () => openCard(item.id));
       row.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openCard(item.id); } });
@@ -247,7 +270,10 @@
       try { localStorage.setItem(CACHE_KEY, JSON.stringify(cartridges)); } catch (_) { /* The live page still works without local storage. */ }
     }
     function useCartridges(items) {
-      cartridges = Array.isArray(items) ? items.map(item => item.status === 'зареєстровано' ? { ...item, status: 'на складі' } : item) : [];
+      cartridges = Array.isArray(items) ? items.map(item => {
+        const status = String(item.status || '').trim();
+        return { ...item, status: status === 'зареєстровано' ? 'на складі' : status };
+      }) : [];
       setDepartments();
       render();
     }
@@ -262,6 +288,7 @@
       try {
         const result = await call('listCartridges');
         useCartridges(result.cartridges || []);
+        applyCountsFromList(cartridges);
         saveListCache();
         if (message.textContent === 'Показано збережені картки; не вдалося оновити список.') clearMessage();
       } catch (error) {
@@ -349,6 +376,7 @@
       item.issuedAt = cycle.issuedAt || '';
       cartridges = cartridges.map(existing => existing.id === item.id ? item : existing);
       saveListCache();
+      applyCountsFromList(cartridges);
       render();
       renderDetail(data);
     }
@@ -399,6 +427,8 @@
       const hadCache = loadCachedList();
       if (!hadCache) count.textContent = 'Завантаження карток…';
       refreshList();
+      const openId = normalizeId(params.get('open') || '');
+      if (openId) openCard(openId);
     }
   </script>
 <script type="module" src="./table.js"></script></body>

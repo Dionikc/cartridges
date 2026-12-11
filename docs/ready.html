@@ -47,7 +47,7 @@
   <script type="module" src="./nav.js"></script>
   <script type="module">
     import { call, getSession, displayActionName } from './api.js';
-    import { applyCounts } from './nav.js';
+    import { applyCounts, applyCountsFromList } from './nav.js';
 
     if (!getSession()) location.replace('login.html');
 
@@ -202,7 +202,8 @@
 
     async function refreshList() {
       const result = await call('listCartridges');
-      items = result.cartridges || [];
+      items = (result.cartridges || []).map(item => ({ ...item, status: String(item.status || '').trim() }));
+      applyCountsFromList(items);
       selected = new Set([...selected].filter(id => items.some(item => item.id === id && item.status === 'заправлений на складі')));
       try { localStorage.setItem('cartridgeCardsCacheV1', JSON.stringify(items)); } catch (_) { /* Cache is optional. */ }
       refreshDepartments();
@@ -216,9 +217,8 @@
       try {
         const result = await call('scan', { id, expectStage: 'Г' });
         if (result.duplicate) {
-          items = items.filter(item => item.id !== id);
           selected.delete(id);
-          currentFilter();
+          await refreshList();
           addToast('Щойно оброблено', 'toast-duplicate');
           return;
         }

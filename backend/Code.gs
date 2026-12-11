@@ -17,9 +17,11 @@ const SESSION_ACTIVITY_UPDATE_MS = 60 * 60 * 1000;
 const LISTS_CACHE_SECONDS = 300;
 const LISTS_CACHE_KEY = 'app_lists_v2';
 const CARTRIDGES_CACHE_SECONDS = 45;
-const CARTRIDGES_CACHE_KEY = 'app_cartridges_v3';
+const CARTRIDGES_CACHE_KEY = 'app_cartridges_v4';
 const COUNTS_CACHE_SECONDS = 45;
-const COUNTS_CACHE_KEY = 'app_counts_v2';
+const COUNTS_CACHE_KEY = 'app_counts_v3';
+const DATA_VERSION_CACHE_KEY = 'app_data_version';
+const HEADER_OK_CACHE_SECONDS = 600;
 const STATS_CACHE_SECONDS = 180;
 const STATS_CACHE_VERSION_PROPERTY = 'STATS_CACHE_VERSION';
 const LOGIN_BLOCK_SECONDS = 600;
@@ -49,7 +51,7 @@ function routeRequest_(request) {
     let result;
     if (action === 'login') result = login_(request);
     else {
-      const session = withScriptLock_(function() { return requireSession_(request.token); });
+      const session = requireSession_(request.token);
       if (action === 'logout') result = logout_(session);
       else if (action === 'whoAmI') result = { ok: true, name: session.name };
       else if (action === 'getLists') result = getLists_();
@@ -91,15 +93,23 @@ function safeErrorMessage_(error) {
   return error && error.message ? error.message : 'Внутрішня помилка сервера.';
 }
 
+// Один openById і один getSheetByName на аркуш у межах виконання: openById коштує сотні мс.
+let spreadsheet_ = null;
+const sheetsByName_ = {};
+
 function getSpreadsheet_() {
+  if (spreadsheet_) return spreadsheet_;
   const id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
   if (!id) throw new Error('Не налаштовано Script Property SPREADSHEET_ID.');
-  return SpreadsheetApp.openById(id);
+  spreadsheet_ = SpreadsheetApp.openById(id);
+  return spreadsheet_;
 }
 
 function getSheet_(name) {
+  if (sheetsByName_[name]) return sheetsByName_[name];
   const sheet = getSpreadsheet_().getSheetByName(name);
   if (!sheet) throw new Error('Не знайдено аркуш «' + name + '».');
+  sheetsByName_[name] = sheet;
   return sheet;
 }
 
@@ -181,24 +191,39 @@ function login_(request) {
   });
 }
 
+// Кеш сесії (5 хв) перевіряється на кожному запиті без LockService: це лише читання.
+// Блокування береться тільки при промаху кешу, коли сесію звіряють з аркушем і, можливо, пишуть активність.
 function requireSession_(token) {
   if (!token) throw new Error('Потрібна активна сесія.');
   const hash = sha256_(String(token));
+  const cached = cachedSession_(hash);
+  if (cached) return cached;
+  return withScriptLock_(function() { return requireSessionFromSheet_(hash); });
+}
+
+function cachedSession_(hash) {
+  const cache = CacheService.getScriptCache();
+  const cacheKey = 'session_' + hash;
+  const cachedValue = cache.get(cacheKey);
+  if (!cachedValue) return null;
+  try {
+    const cachedSession = JSON.parse(cachedValue);
+    if (cachedSession.name && Number(cachedSession.expiresAt) > Date.now()) {
+      return { name: cachedSession.name, hash: hash };
+    }
+  } catch (_) {
+    // Discard malformed cache values and validate the token against the sheet.
+  }
+  cache.remove(cacheKey);
+  return null;
+}
+
+function requireSessionFromSheet_(hash) {
+  const cached = cachedSession_(hash);
+  if (cached) return cached;
   const cache = CacheService.getScriptCache();
   const cacheKey = 'session_' + hash;
   const now = new Date();
-  const cachedValue = cache.get(cacheKey);
-  if (cachedValue) {
-    try {
-      const cachedSession = JSON.parse(cachedValue);
-      if (cachedSession.name && Number(cachedSession.expiresAt) > now.getTime()) {
-        return { name: cachedSession.name, hash: hash };
-      }
-    } catch (_) {
-      // Discard malformed cache values and validate the token against the sheet.
-    }
-    cache.remove(cacheKey);
-  }
 
   const sheet = getSheet_(SHEETS.sessions);
   const rows = bodyValues_(sheet, 5);
@@ -256,6 +281,16 @@ function ensureHeader_(sheet, expected) {
   if (sheet.getName() === SHEETS.cartridges) sheet.getRange('A:A').setNumberFormat('@');
   else if (sheet.getName() === SHEETS.refills) sheet.getRange('B:B').setNumberFormat('@');
   else if (sheet.getName() === SHEETS.journal) sheet.getRange('B:B').setNumberFormat('@');
+}
+
+// Для гарячого шляху реєстрації: перевірка заголовків кешується на 10 хв.
+// Колонку ID нових рядків викликач сам форматує як текст перед записом.
+function ensureHeaderCached_(sheet, expected) {
+  const cache = CacheService.getScriptCache();
+  const key = 'header_ok_' + sheet.getName();
+  if (cache.get(key) === expected.join('|')) return;
+  ensureHeader_(sheet, expected);
+  try { cache.put(key, expected.join('|'), HEADER_OK_CACHE_SECONDS); } catch (_) { /* Optional. */ }
 }
 
 function normalizeId_(raw) {
@@ -538,15 +573,22 @@ function registerCartridges_(request) {
     if (comment.length > 100) throw new Error('Коментар має містити не більше 100 символів.');
     if (!Number.isInteger(qty) || qty < 1) throw new Error('Кількість має бути додатним цілим числом.');
 
+    const startedAt = Date.now();
+    const timings = {};
+    // Довідники беруться з CacheService (getDirectoryLists_), аркуші читаються лише при промаху кешу.
     const lists = getLists_();
     if (!lists.prices.some(function(item) { return item.name === name; })) throw new Error('Найменування відсутнє у довіднику цін.');
     if (lists.departments.indexOf(department) === -1) throw new Error('Відділ відсутній у довіднику відділів.');
+    timings.lists = Date.now() - startedAt;
 
     const properties = PropertiesService.getScriptProperties();
     const sheet = getSheet_(SHEETS.cartridges);
-    ensureHeader_(sheet, HEADERS.cartridges);
+    ensureHeaderCached_(sheet, HEADERS.cartridges);
+    timings.header = Date.now() - startedAt - timings.lists;
     const lastCartridgeRow = sheet.getLastRow();
+    // Одне пакетне читання колонки ID: страховка, якщо лічильник відстав від ручних правок аркуша.
     const existingIds = lastCartridgeRow < 2 ? [] : sheet.getRange(2, 1, lastCartridgeRow - 1, 1).getValues();
+    timings.readIds = Date.now() - startedAt - timings.lists - timings.header;
     const storedCounter = properties.getProperty('CARTRIDGE_COUNTER');
     let counter = storedCounter === null ? 0 : Number(storedCounter);
     if (!Number.isSafeInteger(counter) || counter < 0) throw new Error('Некоректний лічильник ID у Script Properties.');
@@ -565,15 +607,21 @@ function registerCartridges_(request) {
       cartridges.push(cartridge);
       rows.push([id, name, department, now, 'на складі', now, comment]);
     }
-    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, HEADERS.cartridges.length).setValues(rows);
+    const writeStartedAt = Date.now();
+    const firstRow = Math.max(lastCartridgeRow, 1) + 1;
+    sheet.getRange(firstRow, 1, rows.length, 1).setNumberFormat('@');
+    sheet.getRange(firstRow, 1, rows.length, HEADERS.cartridges.length).setValues(rows);
     properties.setProperty('CARTRIDGE_COUNTER', String(counter + qty));
     invalidateCartridgeListCache_();
-    return { ok: true, ids: ids, cartridges: cartridges };
+    timings.write = Date.now() - writeStartedAt;
+    timings.total = Date.now() - startedAt;
+    console.log('registerCartridges qty=' + qty + ' timings=' + JSON.stringify(timings));
+    return { ok: true, ids: ids, cartridges: cartridges, timings: timings };
   });
 }
 
 function rowToCartridge_(row) {
-  const status = String(row[4] || '') === 'зареєстровано' ? 'на складі' : row[4];
+  const status = normalizedStatus_(row[4]);
   return { id: normalizeId_(row[0]), name: row[1], department: row[2], registeredAt: row[3], status: status, updatedAt: row[5], comment: row[6] };
 }
 
@@ -601,6 +649,7 @@ function listCartridges_(request) {
     try { return JSON.parse(cached); } catch (_) { cache.remove(CARTRIDGES_CACHE_KEY); }
   }
 
+  const versionBefore = cache.get(DATA_VERSION_CACHE_KEY);
   const cartridgeRows = bodyValues_(getSheet_(SHEETS.cartridges), HEADERS.cartridges.length);
   const refillRows = bodyValues_(getSheet_(SHEETS.refills), REFILL_HEADERS.length);
   const latestCycleById = {};
@@ -625,7 +674,16 @@ function listCartridges_(request) {
     return item;
   });
   const result = { ok: true, cartridges: cartridges };
-  try { cache.put(CARTRIDGES_CACHE_KEY, JSON.stringify(result), CARTRIDGES_CACHE_SECONDS); } catch (_) { /* Large lists are returned uncached. */ }
+  // Кешуємо лише якщо під час читання не було запису; лічильники кладемо з тих самих рядків,
+  // тому значки й списки ніколи не розходяться.
+  if (cache.get(DATA_VERSION_CACHE_KEY) === versionBefore) {
+    try {
+      cache.putAll({
+        [CARTRIDGES_CACHE_KEY]: JSON.stringify(result),
+        [COUNTS_CACHE_KEY]: JSON.stringify(countsFromRows_(cartridgeRows, 0, 4))
+      }, CARTRIDGES_CACHE_SECONDS);
+    } catch (_) { /* Large lists are returned uncached. */ }
+  }
   return result;
 }
 
@@ -637,10 +695,29 @@ function rowToCycle_(row) {
   };
 }
 
+// Кеш списку карток і кеш getCounts скидаються завжди разом і змінюють версію даних,
+// щоб читання, що перетнулося із записом, не поклало в кеш застарілі значення.
 function invalidateCartridgeListCache_() {
   const cache = CacheService.getScriptCache();
-  cache.remove(CARTRIDGES_CACHE_KEY);
-  cache.remove(COUNTS_CACHE_KEY);
+  cache.removeAll([CARTRIDGES_CACHE_KEY, COUNTS_CACHE_KEY]);
+  cache.put(DATA_VERSION_CACHE_KEY, String(Date.now()) + Math.random(), 21600);
+}
+
+// Єдине правило підрахунку для getCounts і listCartridges (та countsFromCartridges у nav.js):
+// рядки без ID не рахуються, статус обрізається, застаріле «зареєстровано» = «на складі».
+function countsFromRows_(rows, idIndex, statusIndex) {
+  const counts = { stock: 0, work: 0, ready: 0, issued: 0, total: 0 };
+  rows.forEach(function(row) {
+    if (!String(row[idIndex] || '').trim()) return;
+    const status = normalizedStatus_(row[statusIndex]);
+    if (!status) return;
+    counts.total++;
+    if (status === 'на складі') counts.stock++;
+    else if (status === 'на заправці') counts.work++;
+    else if (status === 'заправлений на складі') counts.ready++;
+    else if (status === 'виданий') counts.issued++;
+  });
+  return counts;
 }
 
 function getCounts_() {
@@ -654,22 +731,13 @@ function getCountsValues_() {
     try { return JSON.parse(cached); }
     catch (_) { cache.remove(COUNTS_CACHE_KEY); }
   }
-  const sheet = getSheet_(SHEETS.cartridges);
-  const lastRow = sheet.getLastRow();
-  const counts = { stock: 0, work: 0, ready: 0, issued: 0, total: 0 };
-  if (lastRow >= 2) {
-    sheet.getRange(2, 5, lastRow - 1, 1).getValues().forEach(function(row) {
-      const status = String(row[0] || '').trim();
-      if (!status) return;
-      counts.total++;
-      if (status === 'на складі' || status === 'зареєстровано') counts.stock++;
-      else if (status === 'на заправці') counts.work++;
-      else if (status === 'заправлений на складі') counts.ready++;
-      else if (status === 'виданий') counts.issued++;
-    });
+  const versionBefore = cache.get(DATA_VERSION_CACHE_KEY);
+  // Одне читання колонок A:E (ID і Статус), щоб рахувати ті самі рядки, що й listCartridges.
+  const counts = countsFromRows_(bodyValues_(getSheet_(SHEETS.cartridges), 5), 0, 4);
+  if (cache.get(DATA_VERSION_CACHE_KEY) === versionBefore) {
+    try { cache.put(COUNTS_CACHE_KEY, JSON.stringify(counts), COUNTS_CACHE_SECONDS); }
+    catch (_) { /* Return the fresh counts even when CacheService is unavailable. */ }
   }
-  try { cache.put(COUNTS_CACHE_KEY, JSON.stringify(counts), COUNTS_CACHE_SECONDS); }
-  catch (_) { /* Return the fresh counts even when CacheService is unavailable. */ }
   return counts;
 }
 
@@ -997,8 +1065,10 @@ function editCartridge_(request, userName) {
       at: now, id: id, action: 'Ручна правка', before: before.status, after: after.status,
       user: userName, comment: JSON.stringify({ reason: reason, before: before, after: after }), source: 'ручна правка'
     });
+    invalidateCartridgeListCache_();
     return Object.assign(getCartridge_({ id: id }), {
-      statusBefore: before.status, statusAfter: after.status, user: userName
+      statusBefore: before.status, statusAfter: after.status, user: userName,
+      counts: getCountsValues_()
     });
   });
 }

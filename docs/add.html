@@ -1050,12 +1050,14 @@
       createButtonLabel.textContent = 'Створюємо картриджі…';
       hideMessage();
       try {
+        const registerStartedAt = performance.now();
         const result = await call('registerCartridges', {
           name: nameSelect.value.trim(),
           department: departmentSelect.value.trim(),
           qty,
           comment: commentInput.value.trim()
         });
+        console.info(`[perf] registerCartridges qty=${qty}: ${Math.round(performance.now() - registerStartedAt)} мс (усього), бекенд:`, result.timings || '—');
         let cartridges = Array.isArray(result.cartridges) ? result.cartridges : [];
         if (!cartridges.length && Array.isArray(result.ids)) {
           cartridges = result.ids.map(id => ({

@@ -253,12 +253,15 @@ h2 { font-size: 1.2rem; }
 .cards-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
 .cards-table th, .cards-table td { padding: .48rem .55rem; border-bottom: 1px solid #2b3948; text-align: left; vertical-align: middle; }
 .cards-table th { position: sticky; top: 76px; z-index: 3; color: #aebdcb; background: #141c27; font-size: .82rem; }
-.cards-table th:nth-child(1) { width: 12%; }
-.cards-table th:nth-child(2) { width: 20%; }
-.cards-table th:nth-child(3) { width: 16%; }
-.cards-table th:nth-child(4) { width: 20%; }
-.cards-table th:nth-child(5) { width: 18%; }
-.cards-table th:nth-child(6) { width: 14%; }
+.cards-table th:nth-child(1) { width: 10%; }
+.cards-table th:nth-child(2) { width: 18%; }
+.cards-table th:nth-child(3) { width: 15%; }
+.cards-table th:nth-child(4) { width: 18%; }
+.cards-table th:nth-child(5) { width: 14%; }
+.cards-table th:nth-child(6) { width: 12%; }
+.cards-table th:nth-child(7) { width: 13%; }
+.cards-table th:nth-child(8) { width: 10%; }
+.cards-table td.numeric, .cards-table th.numeric { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cards-table td:nth-child(2), .cards-table td:nth-child(3), .cards-table td:nth-child(4) { max-width: 310px; overflow-wrap: anywhere; }
 .cards-table tbody tr { cursor: pointer; }
 .cards-table tbody tr:hover, .cards-table tbody tr:focus { background: #1b2936; outline: none; }
