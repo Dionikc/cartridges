@@ -198,15 +198,16 @@ h2 { font-size: 1.2rem; }
 .label-actions { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 1rem 0; }
 .label-actions p { margin: 0; }
 #print-output { width: 100%; overflow-x: auto; }
-.labels-grid { display: grid; width: max-content; grid-template-columns: repeat(var(--labels-per-row, 3), var(--label-width, 40mm)); gap: var(--label-gap, 3mm); padding: 2px; }
-.print-label { display: flex; width: var(--label-width, 40mm); min-height: var(--label-height, 30mm); flex-direction: column; align-items: center; justify-content: flex-start; gap: .3mm; overflow: visible; padding: 1.5mm; border: 1px dashed #607184; border-radius: 2mm; color: #101820; background: #fff; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; text-align: center; break-inside: avoid; page-break-inside: avoid; }
-.label-qr { display: grid; width: calc(var(--label-qr-size, 18mm) + 4mm); height: calc(var(--label-qr-size, 18mm) + 4mm); flex: 0 0 calc(var(--label-qr-size, 18mm) + 4mm); place-items: center; padding: 2mm; background: #fff; }
-.label-qr img, .label-qr canvas { width: var(--label-qr-size, 18mm) !important; height: var(--label-qr-size, 18mm) !important; }
-.label-id { max-width: 100%; color: #18212a; font-size: 5.5pt; font-weight: 600; line-height: 1; }
-.label-department { display: -webkit-box; max-width: 100%; max-height: 4.5mm; overflow: hidden; color: #101820; font-weight: 800; line-height: 1; text-align: center; text-overflow: ellipsis; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.label-comment { max-width: 100%; overflow: hidden; color: #344252; font-size: 5.5pt; line-height: 1; text-overflow: clip; white-space: nowrap; }
-.print-label.has-comment { --label-qr-size: max(1mm, min(calc(var(--label-width, 40mm) - 7.5mm), calc(var(--label-height, 30mm) - 15.5mm))); }
-.label-qr-link { width: 100%; overflow: hidden; color: #3c4b5b; font-family: inherit; font-size: 6pt; line-height: 1; overflow-wrap: anywhere; }
+.labels-grid { display: grid; width: max-content; grid-template-columns: repeat(var(--labels-per-row, 3), var(--label-width, 30mm)); gap: var(--label-gap, 3mm); padding: 2px; }
+.print-label { position: relative; display: grid; width: var(--label-width, 30mm); height: var(--label-height, 20mm); min-height: var(--label-height, 20mm); grid-template-columns: calc(var(--label-qr-size, 13mm) + 2 * var(--label-quiet-zone, 1.2mm)) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: center; column-gap: .7mm; overflow: visible; margin-bottom: 5mm; padding: 1mm; border: .2mm dashed #607184; border-radius: 2mm; color: #101820; background: #fff; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; text-align: left; break-inside: avoid; page-break-inside: avoid; }
+.label-qr { display: grid; width: calc(var(--label-qr-size, 13mm) + 2 * var(--label-quiet-zone, 1.2mm)); height: calc(var(--label-qr-size, 13mm) + 2 * var(--label-quiet-zone, 1.2mm)); flex: 0 0 auto; place-items: center; padding: var(--label-quiet-zone, 1.2mm); background: #fff; }
+.label-qr img, .label-qr canvas { width: var(--label-qr-size, 13mm) !important; height: var(--label-qr-size, 13mm) !important; }
+.label-text { display: flex; width: 100%; min-width: 0; height: 100%; flex-direction: column; align-items: flex-start; justify-content: center; gap: .5mm; overflow: hidden; font-family: inherit; text-align: left; }
+.label-id { display: block; max-width: 100%; overflow: hidden; color: #18212a; font-size: 5.5pt; font-weight: 600; line-height: 1; white-space: nowrap; }
+.label-department { display: -webkit-box; max-width: 100%; max-height: 6mm; overflow: hidden; color: #101820; font-weight: 800; line-height: 1; text-align: left; overflow-wrap: anywhere; text-overflow: ellipsis; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.label-comment { max-width: 100%; overflow: hidden; color: #344252; font-size: 4.5pt; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
+.small-labels .print-label.has-comment .label-comment { display: none; }
+.label-qr-link { position: absolute; top: calc(100% + .4mm); left: 0; width: 100%; max-height: 4mm; overflow: hidden; color: #3c4b5b; font-family: inherit; font-size: 5pt; line-height: 1; overflow-wrap: anywhere; }
 .comment-owner { margin: .25rem 0; padding: .65rem .8rem; border-left: 3px solid var(--cyan); border-radius: 6px; color: #d9f8ff; background: #15313a; font-weight: 700; overflow-wrap: anywhere; }
 
 /* Cartridge cards */
@@ -407,9 +408,9 @@ h2 { font-size: 1.2rem; }
   body * { visibility: hidden !important; }
   #print-output, #print-output * { visibility: visible !important; }
   #print-output { position: absolute; top: 0; left: 0; display: block !important; width: max-content; max-width: none; margin: 0; padding: 0; overflow: visible; }
-  .labels-grid { width: max-content; grid-template-columns: repeat(var(--labels-per-row, 3), var(--label-width, 40mm)); gap: var(--label-gap, 3mm); padding: 0; }
-  .print-label { width: var(--label-width, 40mm); height: var(--label-height, 30mm); min-height: 0; overflow: hidden; margin: 0; padding: 1mm 1.5mm; gap: .35mm; border: .2mm solid #bbb; border-radius: 0; color: #000; background: #fff; box-shadow: none; break-inside: avoid; page-break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  .label-department { max-height: 4.5mm; }
+  .labels-grid { width: max-content; grid-template-columns: repeat(var(--labels-per-row, 3), var(--label-width, 30mm)); gap: var(--label-gap, 3mm); padding: 0; }
+  .print-label { width: var(--label-width, 30mm); height: var(--label-height, 20mm); min-height: var(--label-height, 20mm); overflow: hidden; margin: 0; padding: 1mm; border: .2mm solid #bbb; border-radius: 0; color: #000; background: #fff; box-shadow: none; break-inside: avoid; page-break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .label-department { max-height: 6mm; }
   .label-qr-link { display: none !important; }
 }
 

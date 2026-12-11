@@ -116,7 +116,7 @@ export async function call(action, data = {}) {
   }
   if (!response.ok || result.ok === false) {
     const message = result.error || 'Не вдалося виконати запит.';
-    if (action !== 'login' && action !== 'getLoginUsers' && isSessionError(message)) {
+    if (action !== 'login' && isSessionError(message)) {
       clearSession();
       redirectToLogin();
     }

@@ -47,8 +47,7 @@ function routeRequest_(request) {
   try {
     const action = String(request.action || '').trim();
     let result;
-    if (action === 'getLoginUsers') result = getLoginUsers_();
-    else if (action === 'login') result = login_(request);
+    if (action === 'login') result = login_(request);
     else {
       const session = withScriptLock_(function() { return requireSession_(request.token); });
       if (action === 'logout') result = logout_(session);
@@ -125,10 +124,6 @@ function getActiveUserRows_() {
   });
 }
 
-function getLoginUsers_() {
-  return { ok: true, users: getActiveUserRows_().map(function(row) { return String(row[0]).trim(); }) };
-}
-
 function sha256_(text) {
   const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text, Utilities.Charset.UTF_8);
   return bytes.map(function(byte) {
@@ -145,26 +140,30 @@ function login_(request) {
   return withScriptLock_(function() {
     const cache = CacheService.getScriptCache();
     const accessCode = PropertiesService.getScriptProperties().getProperty('ACCESS_CODE');
-    const name = String(request.name || '').trim();
-    if (!name) throw new Error('Оберіть користувача.');
-    const key = 'login_failures_' + sha256_(name.toLocaleLowerCase());
+    const enteredName = String(request.name || '').trim();
+    const normalizedName = enteredName.toLocaleLowerCase();
+    const key = 'login_failures_' + sha256_(normalizedName);
     if (Number(cache.get(key + '_blocked_until') || 0) > Date.now()) {
       throw new Error('Вхід тимчасово заблоковано на 10 хвилин після невдалих спроб.');
     }
 
-    if (accessCode && String(request.accessCode || '') !== accessCode) {
+    const normalizedUsers = getActiveUserRows_();
+    const userRow = normalizedName ? normalizedUsers.filter(function(row) {
+      return String(row[0] || '').trim().toLocaleLowerCase() === normalizedName;
+    })[0] : null;
+    const codeIsValid = !accessCode || String(request.accessCode || '') === accessCode;
+    if (!userRow || !codeIsValid) {
       const failures = Number(cache.get(key) || 0) + 1;
       if (failures >= LOGIN_MAX_FAILURES) {
         cache.put(key + '_blocked_until', String(Date.now() + LOGIN_BLOCK_SECONDS * 1000), LOGIN_BLOCK_SECONDS);
         cache.remove(key);
-        throw new Error('Неправильний код доступу. Вхід заблоковано на 10 хвилин.');
+        throw new Error("Неправильне ім'я або код доступу. Вхід заблоковано на 10 хвилин.");
       }
       cache.put(key, String(failures), LOGIN_BLOCK_SECONDS);
-      throw new Error('Неправильний код доступу. Залишилося спроб: ' + (LOGIN_MAX_FAILURES - failures) + '.');
+      throw new Error("Неправильне ім'я або код доступу.");
     }
 
-    const userRow = getActiveUserRows_().filter(function(row) { return String(row[0]).trim() === name; })[0];
-    if (!userRow) throw new Error('Користувача не знайдено або його вимкнено.');
+    const name = String(userRow[0]).trim();
     cache.remove(key);
     cache.remove(key + '_blocked_until');
 
@@ -1528,11 +1527,11 @@ function assertEqual_(actual, expected, label) {
 // Ручні перевірки для редактора Apps Script. Тести з префіксом test не запускаються автоматично.
 function testLoginRejectsUnknownAndInactive() {
   const code = PropertiesService.getScriptProperties().getProperty('ACCESS_CODE') || '';
-  assertThrows_(function() { login_({ name: '__TEST_NONEXISTENT_USER__', accessCode: code }); }, 'не знайдено');
+  assertThrows_(function() { login_({ name: '__TEST_NONEXISTENT_USER__', accessCode: code }); }, "Неправильне ім'я або код доступу");
   const rows = getSheet_(SHEETS.users).getDataRange().getValues();
   const inactive = rows.slice(1).filter(function(row) { return String(row[0] || '').trim() && !activeValue_(row[1]); })[0];
   if (!inactive) throw new Error('Додайте неактивного тестового користувача в аркуш «Користувачі».');
-  assertThrows_(function() { login_({ name: String(inactive[0]).trim(), accessCode: code }); }, 'не знайдено');
+  assertThrows_(function() { login_({ name: String(inactive[0]).trim(), accessCode: code }); }, "Неправильне ім'я або код доступу");
   Logger.log('OK: невідомого й неактивного користувача відхилено.');
 }
 

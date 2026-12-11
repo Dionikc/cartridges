@@ -13,13 +13,11 @@
     <section class="card stack" aria-labelledby="page-title">
       <p class="eyebrow">Облік картриджів</p>
       <h1 id="page-title">Вхід</h1>
-      <p class="muted">Оберіть своє ім’я зі списку.</p>
+      <p class="muted">Введіть своє ім’я.</p>
       <form id="login-form" class="stack">
         <div>
-          <label for="user-name">Користувач</label>
-          <select id="user-name" name="name" required disabled>
-            <option value="">Завантаження списку…</option>
-          </select>
+          <label for="user-name">Ваше ім’я</label>
+          <input id="user-name" name="name" type="text" autocomplete="name" required>
         </div>
         <div>
           <label for="access-code">Код доступу <span class="muted">(якщо потрібно)</span></label>
@@ -29,7 +27,7 @@
           <input id="remember-user" type="checkbox" checked>
           <span>Запам’ятати на цьому пристрої</span>
         </label>
-        <button id="login-button" type="submit" disabled>Увійти</button>
+        <button id="login-button" type="submit">Увійти</button>
       </form>
       <p id="message" class="message hidden" role="status" aria-live="polite"></p>
     </section>
@@ -39,7 +37,7 @@
     import { call, getSession, saveSession } from './api.js';
 
     const form = document.querySelector('#login-form');
-    const userSelect = document.querySelector('#user-name');
+    const userInput = document.querySelector('#user-name');
     const codeInput = document.querySelector('#access-code');
     const remember = document.querySelector('#remember-user');
     const submitButton = document.querySelector('#login-button');
@@ -52,25 +50,13 @@
 
     if (getSession()) window.location.replace('index.html');
 
-    try {
-      const response = await call('getLoginUsers');
-      userSelect.replaceChildren(new Option('Оберіть ім’я', ''));
-      (response.users || []).forEach(name => userSelect.add(new Option(name, name)));
-      userSelect.disabled = false;
-      submitButton.disabled = !(response.users || []).length;
-      if (!(response.users || []).length) showMessage('У таблиці немає активних користувачів.', 'warning');
-    } catch (error) {
-      userSelect.replaceChildren(new Option('Не вдалося завантажити список', ''));
-      showMessage(error.message, 'error');
-    }
-
     form.addEventListener('submit', async event => {
       event.preventDefault();
       submitButton.disabled = true;
       showMessage('Виконується вхід…');
       try {
         const response = await call('login', {
-          name: userSelect.value,
+          name: userInput.value,
           accessCode: codeInput.value
         });
         saveSession({ token: response.token, name: response.name }, remember.checked);
@@ -78,7 +64,7 @@
       } catch (error) {
         showMessage(error.message, 'error');
         submitButton.disabled = false;
-        codeInput.focus();
+        userInput.focus();
       }
     });
   </script>

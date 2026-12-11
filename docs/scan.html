@@ -91,6 +91,8 @@
     let cameraPaused = false;
     let firstCameraRecognitionLogged = false;
     let cameraRecognitionAt = 0;
+    let cameraBackendTimingPending = false;
+    const pendingInputScans = [];
     let messageToast = null;
     let busy = false;
     let mode = 'auto';
@@ -364,6 +366,10 @@
 
     async function performScan(id, cartridge, workType, fromCamera = false, expectStage = '') {
       let response;
+      if (fromCamera && cameraBackendTimingPending) {
+        console.timeEnd('[скан] QR розпізнано → виклик бекенду');
+        cameraBackendTimingPending = false;
+      }
       try {
         response = await call('scan', { id, ...(workType ? { workType } : {}), ...(expectStage ? { expectStage } : {}) });
       } finally {
@@ -393,11 +399,17 @@
     }
 
     async function processScan(rawValue, workType, fromCamera = false, fixedExpectStage = '') {
-      if (!session || busy) return;
+      if (!session) return;
+      if (busy) {
+        showMessage('Зачекайте, триває обробка попереднього сканування.', 'warning');
+        return;
+      }
       const id = parseCartridgeId(rawValue);
       if (!id) {
         showMessage('Не вдалося знайти ID формату 000123 у введеному значенні.', 'error');
         focusInput();
+        const queuedScan = pendingInputScans.shift();
+        if (queuedScan) window.setTimeout(() => processScan(queuedScan), 0);
         return;
       }
       busy = true;
@@ -418,6 +430,10 @@
         if (cameraScanner && cameraPaused && workPanel.classList.contains('hidden')) {
           try { cameraScanner.resume(); cameraPaused = false; cameraBusy = false; }
           catch (_) { showMessage('Сканер камери не вдалося відновити. Закрийте й відкрийте камеру знову.', 'warning'); }
+        }
+        if (workPanel.classList.contains('hidden')) {
+          const queuedScan = pendingInputScans.shift();
+          if (queuedScan) window.setTimeout(() => processScan(queuedScan), 0);
         }
       }
     }
@@ -480,6 +496,8 @@
               firstCameraRecognitionLogged = true;
             }
             cameraRecognitionAt = recognizedAt;
+            console.time('[скан] QR розпізнано → виклик бекенду');
+            cameraBackendTimingPending = true;
             input.value = id;
             showMessage(`Розпізнано ${id}, обробка...`, 'success');
             cameraFeedback();
@@ -513,8 +531,27 @@
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter') {
         event.preventDefault();
+        if (busy) {
+          const queued = input.value.trim();
+          if (queued) {
+            const wasQueued = pendingInputScans.length < 20;
+            if (wasQueued) pendingInputScans.push(queued);
+            input.value = '';
+            showMessage(wasQueued
+              ? `Зачекайте. Сканів у черзі: ${pendingInputScans.length}.`
+              : 'Черга сканів заповнена. Спробуйте ще раз пізніше.', 'warning');
+          }
+          return;
+        }
         processScan(input.value);
       }
+    });
+    input.addEventListener('blur', () => {
+      if (!workPanel.classList.contains('hidden') || inputSource() === 'camera') return;
+      window.setTimeout(() => {
+        if (!workPanel.classList.contains('hidden') || inputSource() === 'camera' || document.activeElement === input) return;
+        input.focus({ preventScroll: true });
+      }, 0);
     });
     cameraButton.addEventListener('click', () => {
       const cameraRadio = inputSourceRadios.find(radio => radio.value === 'camera');
