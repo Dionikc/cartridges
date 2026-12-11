@@ -94,7 +94,7 @@ export async function call(action, data = {}) {
     throw new Error(message);
   }
   if (!API_URL || !/^https:\/\/.+\/exec(?:\?.*)?$/.test(API_URL)) {
-    throw new Error('Спочатку вкажіть URL Apps Script у frontend/config.js (адреса має закінчуватися на /exec).');
+    throw new Error('Спочатку вкажіть URL Apps Script у docs/config.js (адреса має закінчуватися на /exec).');
   }
   const session = getSession();
   let response;
