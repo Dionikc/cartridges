@@ -92,14 +92,59 @@ const PAGE_DEBUG = (() => {
 })();
 if (PAGE_DEBUG) console.info('[API] debug увімкнено через ?debug=1: кожна відповідь міститиме _perf.');
 
-function printPerf(action, perf, clientMs) {
-  if (!Array.isArray(perf)) { console.info(`[perf] ${action}: сервер не повернув _perf (старий деплой?) · клієнт ${clientMs} мс`); return; }
-  console.groupCollapsed(`[perf] ${action} · клієнт (fetch + JSON) ${clientMs} мс`);
-  console.table(perf.map(entry => ({
-    'крок': `${'  '.repeat(Number(entry.depth) || 0)}${entry.step}`,
-    'мс': entry.ms,
-    'від початку, мс': entry.at
-  })));
+function msOrNa(value) {
+  return Number.isFinite(value) && value >= 0 ? Math.round(value) : 'н/д';
+}
+
+// Деталі запиту з Resource Timing. Для script.google.com браузер зазвичай обнуляє redirect*/responseStart,
+// бо Google не надсилає Timing-Allow-Origin: тоді чесно показуємо «приховано браузером».
+function resourceTimingFor(fetchStartedAt) {
+  try {
+    const entries = performance.getEntriesByType('resource')
+      .filter(entry => entry.name === API_URL && entry.startTime >= fetchStartedAt - 5);
+    const entry = entries[entries.length - 1] || null;
+    if (performance.getEntriesByType('resource').length > 200) performance.clearResourceTimings();
+    return entry;
+  } catch (_) { return null; }
+}
+
+function printPerf(action, result, timing) {
+  const perf = result && result._perf;
+  const clock = result && result._perfClock;
+  const serverRow = Array.isArray(perf) ? perf.find(entry => /^усього на сервері/.test(entry.step)) : null;
+  const serverMs = serverRow ? Number(serverRow.ms) : NaN;
+  const outsideMs = timing.fetchMs - serverMs;
+  const upMs = clock ? clock.serverReceivedAt - timing.sendEpoch : NaN;
+  const downMs = clock ? timing.headersEpoch - clock.serverRespondedAt : NaN;
+  const rt = timing.resource;
+  const redirectVisible = rt && rt.redirectEnd > 0;
+  const rows = [
+    { 'крок': 'КЛІЄНТ: усього від виклику call() до результату', 'мс': msOrNa(timing.totalMs) },
+    { 'крок': '  клієнт: підготовка до fetch (перевірки, сесія, JSON.stringify)', 'мс': msOrNa(timing.prepMs) },
+    { 'крок': '  мережа + Apps Script: fetch → заголовки фінальної відповіді', 'мс': msOrNa(timing.fetchMs) },
+    { 'крок': '    з них сервер: doPost (сума _perf, «усього на сервері»)', 'мс': msOrNa(serverMs) },
+    { 'крок': '    з них поза doPost: мережа, запуск скрипта Google, 302, echo', 'мс': msOrNa(outsideMs) },
+    { 'крок': '      оцінка*: POST → старт doPost (мережа + запуск середовища Apps Script)', 'мс': msOrNa(upMs) },
+    { 'крок': '      оцінка*: кінець doPost → 302 → echo-GET на googleusercontent → заголовки', 'мс': msOrNa(downMs) },
+    { 'крок': '      браузер: 302-редирект (Resource Timing)', 'мс': redirectVisible ? msOrNa(rt.redirectEnd - rt.startTime) : 'приховано браузером' },
+    { 'крок': '      браузер: echo-запит після редиректу (Resource Timing)', 'мс': redirectVisible ? msOrNa(rt.responseEnd - rt.redirectEnd) : 'приховано браузером' },
+    { 'крок': '  клієнт: завантаження тіла відповіді', 'мс': msOrNa(timing.bodyMs) },
+    { 'крок': '  клієнт: JSON.parse', 'мс': msOrNa(timing.parseMs) }
+  ];
+  if (Array.isArray(perf)) {
+    rows.push({ 'крок': 'СЕРВЕР (_perf, doPost):', 'мс': '' });
+    perf.forEach(entry => rows.push({
+      'крок': `  ${'  '.repeat(Number(entry.depth) || 0)}${entry.step}`,
+      'мс': entry.ms === null ? '' : entry.ms,
+      'від початку doPost, мс': entry.at
+    }));
+  } else {
+    rows.push({ 'крок': 'СЕРВЕР: _perf відсутнє (деплой без діагностики?)', 'мс': '' });
+  }
+  console.groupCollapsed(`[perf] ${action} · клієнт ${msOrNa(timing.totalMs)} мс · сервер ${msOrNa(serverMs)} мс · поза doPost ${msOrNa(outsideMs)} мс`);
+  console.table(rows);
+  console.info('* Оцінка за годинниками ПК і сервера Google; якщо годинник ПК зсунутий, одне плече виходить «н/д» або завищеним. ' +
+    'Сума двох оцінок завжди дорівнює рядку «поза doPost», який від годинника не залежить.');
   console.groupEnd();
 }
 
@@ -108,6 +153,7 @@ export async function call(action, data = {}, options = {}) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new TypeError('Параметри API мають бути об’єктом.');
   }
+  const callStartedAt = performance.now();
   const debug = PAGE_DEBUG || (options && options.debug === true) || data.debug === true;
   if (Object.prototype.hasOwnProperty.call(data, 'debug')) {
     data = { ...data };
@@ -124,25 +170,44 @@ export async function call(action, data = {}, options = {}) {
     throw new Error('Спочатку вкажіть URL Apps Script у docs/config.js (адреса має закінчуватися на /exec).');
   }
   const session = getSession();
-  const startedAt = performance.now();
+  const body = JSON.stringify({ ...data, token: session ? session.token : null, ...(debug ? { debug: true } : {}), action });
+  const fetchStartedAt = performance.now();
+  const sendEpoch = Date.now();
   let response;
   try {
     response = await fetch(API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({ ...data, token: session ? session.token : null, ...(debug ? { debug: true } : {}), action })
+      body
     });
   } catch (_) {
     throw new Error('Не вдалося з’єднатися з сервером. Перевірте інтернет і URL API.');
   }
+  const headersAt = performance.now();
+  const headersEpoch = Date.now();
 
   let result;
+  let bodyReadAt = headersAt;
   try {
-    result = await response.json();
+    const text = await response.text();
+    bodyReadAt = performance.now();
+    result = JSON.parse(text);
   } catch (_) {
     throw new Error('Сервер повернув неочікувану відповідь. Перевірте URL вебзастосунку Apps Script.');
   }
-  if (debug) printPerf(action, result && result._perf, Math.round(performance.now() - startedAt));
+  if (debug) {
+    const parsedAt = performance.now();
+    printPerf(action, result, {
+      totalMs: parsedAt - callStartedAt,
+      prepMs: fetchStartedAt - callStartedAt,
+      fetchMs: headersAt - fetchStartedAt,
+      bodyMs: bodyReadAt - headersAt,
+      parseMs: parsedAt - bodyReadAt,
+      sendEpoch,
+      headersEpoch,
+      resource: resourceTimingFor(fetchStartedAt)
+    });
+  }
   if (!response.ok || result.ok === false) {
     const message = result.error || 'Не вдалося виконати запит.';
     if (action !== 'login' && isSessionError(message)) {

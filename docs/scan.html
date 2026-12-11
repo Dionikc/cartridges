@@ -11,6 +11,8 @@
 <body>
   <div data-site-nav></div>
   <main class="page scan-page">
+    <!-- На широких екранах камера стоїть праворуч від поля вводу, а не під ним. -->
+    <div class="scan-layout">
     <section class="card stack" aria-labelledby="scan-title">
       <h1 id="scan-title">Сканування картриджа</h1>
       <div>
@@ -43,13 +45,22 @@
       <div class="topbar"><strong>Наведіть камеру на QR-код</strong><button id="close-camera" class="secondary" type="button">Закрити камеру</button></div>
       <div id="reader-frame"><div id="reader"></div></div>
     </section>
+    </div>
 
-    <section id="work-panel" class="card stack hidden" aria-labelledby="work-title">
-      <h2 id="work-title">Оберіть тип роботи</h2>
-      <p id="work-owner" class="comment-owner hidden"></p>
-      <div id="work-options" class="type-options"></div>
-      <button id="confirm-work" type="button">Підтвердити та відправити</button>
-    </section>
+    <!-- Вибір типу роботи для етапу «Відправка»: модальне вікно поверх сторінки, зміщене праворуч.
+         Вміст і розмір ті самі, що були у вбудованого блоку. Esc і клік поза вікном його не закривають. -->
+    <dialog id="work-dialog" class="work-dialog" aria-labelledby="work-title">
+      <section id="work-panel" class="card stack">
+        <h2 id="work-title">Оберіть тип роботи <small id="work-cartridge" class="work-cartridge"></small></h2>
+        <p id="work-owner" class="comment-owner hidden"></p>
+        <div id="work-options" class="type-options"></div>
+        <p id="work-hint" class="message warning hidden" role="status">Тип роботи обов’язковий: підтвердьте вибір або натисніть «Не відправляти».</p>
+        <div class="work-dialog-actions">
+          <button id="confirm-work" type="button">Підтвердити та відправити</button>
+          <button id="cancel-work" type="button" class="secondary">Не відправляти</button>
+        </div>
+      </section>
+    </dialog>
 
     <section class="card" aria-labelledby="recent-title">
       <h2 id="recent-title">Останні дії</h2>
@@ -75,7 +86,9 @@
     const closeCameraButton = document.querySelector('#close-camera');
     const cameraPanel = document.querySelector('#camera-panel');
     const inputHint = document.querySelector('#input-hint');
-    const workPanel = document.querySelector('#work-panel');
+    const workDialog = document.querySelector('#work-dialog');
+    const workHint = document.querySelector('#work-hint');
+    const cancelWorkButton = document.querySelector('#cancel-work');
     const workOptions = document.querySelector('#work-options');
     const confirmWorkButton = document.querySelector('#confirm-work');
     const toastStack = document.querySelector('#toast-stack');
@@ -143,7 +156,7 @@
     updateInputHint();
 
     function focusInput() {
-      if (!workPanel.classList.contains('hidden')) return;
+      if (workDialog.open) return;
       if (inputSource() === 'camera') {
         window.setTimeout(() => {
           if (cameraScanner) cameraPanel.focus({ preventScroll: true });
@@ -319,11 +332,37 @@
     }
 
     function clearWorkChoice() {
-      workPanel.classList.add('hidden');
+      pendingWork = null; // до close(): обробник «close» не вважатиме це скасуванням
+      if (workDialog.open) workDialog.close();
       workOptions.replaceChildren();
+      workHint.classList.add('hidden');
+      document.querySelector('#work-cartridge').textContent = '';
       document.querySelector('#work-owner').textContent = '';
       document.querySelector('#work-owner').classList.add('hidden');
-      pendingWork = null;
+    }
+
+    // Після закриття вікна без відправки: відновити камеру, чергу сканів і фокус поля вводу.
+    function afterWorkChoiceAbandoned() {
+      input.value = '';
+      if (cameraScanner && cameraPaused) {
+        try { cameraScanner.resume(); cameraPaused = false; cameraBusy = false; }
+        catch (_) { showMessage('Сканер камери не вдалося відновити. Закрийте й відкрийте камеру знову.', 'warning'); }
+      }
+      const queuedScan = pendingInputScans.shift();
+      if (queuedScan) window.setTimeout(() => processScan(queuedScan), 0);
+      focusInput();
+    }
+
+    function abandonWorkChoice() {
+      const pending = pendingWork;
+      clearWorkChoice();
+      if (pending) showMessage(`Дію не завершено: картридж ${pending.id} лишився в попередньому статусі.`, 'warning');
+      afterWorkChoiceAbandoned();
+    }
+
+    function showWorkHint() {
+      workHint.classList.remove('hidden');
+      workOptions.querySelector('input:checked')?.focus({ preventScroll: true });
     }
 
     function renderWorkChoice(id, prices, cartridge, scanComment, fromCamera = false, expectStage = '') {
@@ -358,9 +397,9 @@
         label.append(radio, face);
         workOptions.append(label);
       });
-      workPanel.classList.remove('hidden');
-      showMessage(`Підтвердіть тип роботи для ${cartridge.name}.`);
-      focusInput();
+      document.querySelector('#work-cartridge').textContent = [id, cartridge.name].filter(Boolean).join(' · ');
+      workHint.classList.add('hidden');
+      if (!workDialog.open) workDialog.showModal();
       workOptions.querySelector('input:checked')?.focus({ preventScroll: true });
     }
 
@@ -427,11 +466,11 @@
         busy = false;
         scanButton.disabled = false;
         cameraButton.disabled = Boolean(cameraScanner);
-        if (cameraScanner && cameraPaused && workPanel.classList.contains('hidden')) {
+        if (cameraScanner && cameraPaused && !workDialog.open) {
           try { cameraScanner.resume(); cameraPaused = false; cameraBusy = false; }
           catch (_) { showMessage('Сканер камери не вдалося відновити. Закрийте й відкрийте камеру знову.', 'warning'); }
         }
-        if (workPanel.classList.contains('hidden')) {
+        if (!workDialog.open) {
           const queuedScan = pendingInputScans.shift();
           if (queuedScan) window.setTimeout(() => processScan(queuedScan), 0);
         }
@@ -547,9 +586,9 @@
       }
     });
     input.addEventListener('blur', () => {
-      if (!workPanel.classList.contains('hidden') || inputSource() === 'camera') return;
+      if (workDialog.open || inputSource() === 'camera') return;
       window.setTimeout(() => {
-        if (!workPanel.classList.contains('hidden') || inputSource() === 'camera' || document.activeElement === input) return;
+        if (workDialog.open || inputSource() === 'camera' || document.activeElement === input) return;
         input.focus({ preventScroll: true });
       }, 0);
     });
@@ -572,6 +611,13 @@
       clearWorkChoice();
       processScan(pending.id, selected.value, pending.fromCamera, pending.expectStage);
     });
+    cancelWorkButton.addEventListener('click', abandonWorkChoice);
+    // Esc не закриває вікно: тип роботи обов'язковий. Показуємо підказку.
+    workDialog.addEventListener('cancel', event => { event.preventDefault(); showWorkHint(); });
+    // Клік по затемненому фону (ціль — сам <dialog>, бо вміст займає його повністю) теж не закриває.
+    workDialog.addEventListener('click', event => { if (event.target === workDialog) showWorkHint(); });
+    // Якщо браузер усе ж закрив вікно (напр. повторний Esc у Chrome) — явне попередження.
+    workDialog.addEventListener('close', () => { if (pendingWork) abandonWorkChoice(); });
 
     const queryId = new URLSearchParams(window.location.search).get('c');
     if (queryId) {

@@ -627,6 +627,9 @@ function registerCartridges_(request) {
     perfTime_('setValues нових рядків', function() { sheet.getRange(firstRow, 1, rows.length, HEADERS.cartridges.length).setValues(rows); });
     perfTime_('запис лічильника (Script Properties)', function() { properties.setProperty('CARTRIDGE_COUNTER', String(counter + qty)); });
     invalidateCartridgeListCache_();
+    const newRows = {};
+    ids.forEach(function(newId, index) { newRows[newId] = firstRow + index; });
+    perfTime_('кеш «ID → рядок» для нових картриджів', function() { rememberCartridgeRows_(newRows); });
     return { ok: true, ids: ids, cartridges: cartridges };
   });
 }
@@ -684,7 +687,8 @@ function listCartridges_(request) {
     item.issuedAt = cycle.issuedAt || '';
     return item;
   });
-  const result = { ok: true, cartridges: cartridges };
+  // total — загальна кількість карток (уся відповідь одна, пагінація по 100 рядків лише на фронтенді).
+  const result = { ok: true, total: cartridges.length, cartridges: cartridges };
   // Кешуємо лише якщо під час читання не було запису; лічильники кладемо з тих самих рядків,
   // тому значки й списки ніколи не розходяться.
   if (cache.get(DATA_VERSION_CACHE_KEY) === versionBefore) {
@@ -775,7 +779,7 @@ function migrateRegisteredToStock() {
   });
 }
 
-const DEDUP_SECONDS = 10;
+const DEDUP_SECONDS = 5;
 const WORK_TYPES = ['Заправка', 'Обслуговування', 'Заправка+Обслуговування'];
 const CARTRIDGE_STATUSES = ['на складі', 'на заправці', 'заправлений на складі', 'виданий'];
 const REFILL_HEADERS = ['ID циклу', 'ID', 'Найменування', 'Відділ', 'Дата прийому', 'Дата відправки', 'Тип роботи', 'Ціна', 'Дата повернення', 'Дата видачі', 'Користувач', 'Коментар'];
@@ -786,44 +790,100 @@ const SCAN_STAGES = {
   D: { action: 'Видача', before: ['заправлений на складі'], after: 'виданий', next: 'Б' }
 };
 
-function scan_(request, userName) {
-  return withScriptLock_(function() {
-    const id = normalizeId_(request.id);
-    if (!id) throw new Error('ID обов’язковий.');
-    const cartridgeSheet = getSheet_(SHEETS.cartridges);
-    const cartridge = findCartridge_(cartridgeSheet, id);
-    if (!cartridge) throw new Error('Картридж не знайдено.');
-    const rawStatus = String(cartridge.row[4] || '');
-    const currentStatus = rawStatus === 'зареєстровано' ? 'на складі' : rawStatus;
-    const stageKey = currentStatus === 'на складі' || currentStatus === 'виданий' ? 'B' :
-      currentStatus === 'на заправці' ? 'C' : currentStatus === 'заправлений на складі' ? 'D' : '';
-    if (!stageKey) throw new Error('Для поточного статусу немає етапу сканування.');
-    const stage = SCAN_STAGES[stageKey];
+// Визначає етап скану за рядком картриджа. Лише читає; ті самі перевірки й повідомлення, що й раніше.
+function planScan_(cartridge, request) {
+  const rawStatus = String(cartridge.row[4] || '');
+  const currentStatus = rawStatus === 'зареєстровано' ? 'на складі' : rawStatus;
+  const stageKey = currentStatus === 'на складі' || currentStatus === 'виданий' ? 'B' :
+    currentStatus === 'на заправці' ? 'C' : currentStatus === 'заправлений на складі' ? 'D' : '';
+  if (!stageKey) throw new Error('Для поточного статусу немає етапу сканування.');
+  const stage = SCAN_STAGES[stageKey];
 
-    const expectedStages = { Б: 'B', В: 'C', Г: 'D', B: 'B', C: 'C', D: 'D' };
-    if (request.expectStage !== undefined && request.expectStage !== '') {
-      const expectedKey = expectedStages[String(request.expectStage).trim()];
-      if (!expectedKey) throw new Error('Невідомий очікуваний етап.');
-      if (expectedKey !== stageKey) {
-        const error = new Error('Очікувався етап ' + String(request.expectStage) + ', поточний статус: ' + currentStatus + '.');
-        error.code = 'wrongStage';
-        error.currentStatus = currentStatus;
-        throw error;
-      }
+  const expectedStages = { Б: 'B', В: 'C', Г: 'D', B: 'B', C: 'C', D: 'D' };
+  if (request.expectStage !== undefined && request.expectStage !== '') {
+    const expectedKey = expectedStages[String(request.expectStage).trim()];
+    if (!expectedKey) throw new Error('Невідомий очікуваний етап.');
+    if (expectedKey !== stageKey) {
+      const error = new Error('Очікувався етап ' + String(request.expectStage) + ', поточний статус: ' + currentStatus + '.');
+      error.code = 'wrongStage';
+      error.currentStatus = currentStatus;
+      throw error;
     }
+  }
 
-    if (stageKey === 'B' && (request.workType === undefined || String(request.workType).trim() === '')) {
-      return {
+  if (stageKey === 'B' && !scanHasWorkType_(request)) {
+    return {
+      stageKey: stageKey, stage: stage, currentStatus: currentStatus,
+      response: {
         ok: true, needWorkType: true, prices: pricesForName_(String(cartridge.row[1]).trim()),
         name: String(cartridge.row[1] || ''), department: String(cartridge.row[2] || ''), comment: String(cartridge.row[6] || '')
-      };
+      }
+    };
+  }
+  let workPrice;
+  if (stageKey === 'B') {
+    const workType = String(request.workType).trim();
+    if (WORK_TYPES.indexOf(workType) === -1) throw new Error('Невідомий тип роботи.');
+    workPrice = priceForWorkType_(String(cartridge.row[1]).trim(), workType);
+  }
+  return { stageKey: stageKey, stage: stage, currentStatus: currentStatus, workPrice: workPrice, response: null };
+}
+
+function scanHasWorkType_(request) {
+  return !(request.workType === undefined || String(request.workType).trim() === '');
+}
+
+// Поточна версія даних картриджів (змінюється в invalidateCartridgeListCache_ кожним записом під локом).
+function currentDataVersion_() {
+  const cache = CacheService.getScriptCache();
+  let version = cache.get(DATA_VERSION_CACHE_KEY);
+  if (!version) {
+    version = 'init-' + Date.now() + Math.random();
+    try { cache.put(DATA_VERSION_CACHE_KEY, version, 21600); } catch (_) { return null; }
+  }
+  return version;
+}
+
+function scan_(request, userName) {
+  const id = normalizeId_(request.id);
+  if (!id) throw new Error('ID обов’язковий.');
+  // Відкриття таблиці й аркушів лише читає — робимо до лока, щоб не тримати лок під час openById.
+  const cartridgeSheet = getSheet_(SHEETS.cartridges);
+  const refillSheet = getSheet_(SHEETS.refills);
+  getSheet_(SHEETS.journal);
+
+  // Перший скан етапу Б (без типу роботи) нічого не пише: відповідь needWorkType дається без LockService.
+  // Для фіксованих режимів «Повернення»/«Видача» попереднє читання пропускаємо — там завжди буде запис.
+  let preRead = null;
+  const expect = String(request.expectStage === undefined ? '' : request.expectStage).trim();
+  if (!scanHasWorkType_(request) && ['В', 'Г', 'C', 'D'].indexOf(expect) === -1) {
+    const version = currentDataVersion_();
+    const cartridge = findCartridge_(cartridgeSheet, id);
+    if (!cartridge) throw new Error('Картридж не знайдено.');
+    const plan = planScan_(cartridge, request);
+    if (plan.response) return plan.response;
+    preRead = { cartridge: cartridge, version: version, at: Date.now() };
+  }
+
+  const lockRequestedAt = Date.now();
+  const result = withScriptLock_(function() {
+    // Повторне читання не потрібне, якщо після попереднього читання ніхто не писав (версія та сама)
+    // і очікування лока було коротким. Інакше читаємо рядок заново, як і раніше.
+    let cartridge = null;
+    if (preRead && preRead.version && Date.now() - lockRequestedAt < 2000 &&
+        CacheService.getScriptCache().get(DATA_VERSION_CACHE_KEY) === preRead.version) {
+      cartridge = preRead.cartridge;
+      perfNote_('рядок картриджа з попереднього читання (дані не змінювались)');
+    } else {
+      cartridge = findCartridge_(cartridgeSheet, id);
     }
-    let workPrice;
-    if (stageKey === 'B') {
-      const workType = String(request.workType).trim();
-      if (WORK_TYPES.indexOf(workType) === -1) throw new Error('Невідомий тип роботи.');
-      workPrice = priceForWorkType_(String(cartridge.row[1]).trim(), workType);
-    }
+    if (!cartridge) throw new Error('Картридж не знайдено.');
+    const plan = planScan_(cartridge, request);
+    if (plan.response) return plan.response;
+    const stageKey = plan.stageKey;
+    const stage = plan.stage;
+    const currentStatus = plan.currentStatus;
+    const workPrice = plan.workPrice;
 
     const latest = latestJournalForId_(id);
     if (latest) {
@@ -836,8 +896,7 @@ function scan_(request, userName) {
       }
     }
 
-    const refillSheet = getSheet_(SHEETS.refills);
-    ensureHeader_(refillSheet, REFILL_HEADERS);
+    ensureHeaderCached_(refillSheet, REFILL_HEADERS);
     const now = new Date();
     if (stageKey === 'B') {
       const cycleId = 'CYCLE-' + Utilities.getUuid();
@@ -856,23 +915,25 @@ function scan_(request, userName) {
     perfTime_('setValues статусу в «Картриджі»', function() {
       cartridgeSheet.getRange(cartridge.rowNumber, 5, 1, 2).setValues([[stage.after, now]]);
     });
+    // appendJournal_ сам скидає кеш списку/лічильників (одна інвалідація на скан).
     appendJournal_({
       at: now, id: id, action: stage.action, before: currentStatus, after: stage.after,
       user: userName, comment: '', source: 'скан'
     });
-    invalidateCartridgeListCache_();
     invalidateStatsCache_();
     return {
       ok: true, id: id, statusBefore: currentStatus, statusAfter: stage.after,
       stage: stageKey, stageName: stage.action, nextStage: stage.next, user: userName,
-      name: String(cartridge.row[1] || ''), department: String(cartridge.row[2] || ''), comment: String(cartridge.row[6] || ''),
-      counts: getCountsValues_()
+      name: String(cartridge.row[1] || ''), department: String(cartridge.row[2] || ''), comment: String(cartridge.row[6] || '')
     };
   });
+  // Лічильники лише читають — рахуємо після звільнення лока.
+  if (result && !result.needWorkType && !result.duplicate) result.counts = getCountsValues_();
+  return result;
 }
 
 function undoLast_(request, userName) {
-  return withScriptLock_(function() {
+  const result = withScriptLock_(function() {
     const id = normalizeId_(request.id);
     if (!id) throw new Error('ID обов’язковий.');
     const cartridgeSheet = getSheet_(SHEETS.cartridges);
@@ -904,12 +965,13 @@ function undoLast_(request, userName) {
       before: currentStatus, after: previousStatus, user: userName,
       comment: 'Скасовано останню дію сканування.', source: 'скасування'
     });
-    invalidateCartridgeListCache_();
     invalidateStatsCache_();
-    return Object.assign(getCartridge_({ id: id }), {
-      statusBefore: currentStatus, statusAfter: previousStatus, undoneStage: stageKey, user: userName,
-      counts: getCountsValues_()
-    });
+    return { id: id, statusBefore: currentStatus, statusAfter: previousStatus, undoneStage: stageKey, user: userName };
+  });
+  // Картка й лічильники лише читаються — після звільнення лока.
+  return Object.assign(getCartridge_({ id: result.id }), {
+    statusBefore: result.statusBefore, statusAfter: result.statusAfter, undoneStage: result.undoneStage, user: result.user,
+    counts: getCountsValues_()
   });
 }
 
@@ -924,7 +986,7 @@ function requestedIds_(request) {
 }
 
 function issueMany_(request, userName) {
-  return withScriptLock_(function() {
+  const result = withScriptLock_(function() {
     const ids = requestedIds_(request).map(normalizeId_);
     const note = String(request.note || '').trim();
     const cartridgeSheet = getSheet_(SHEETS.cartridges);
@@ -980,12 +1042,14 @@ function issueMany_(request, userName) {
       journalSheet.getRange(journalSheet.getLastRow() + 1, 1, journalRows.length, JOURNAL_HEADERS.length).setValues(journalRows);
       invalidateCartridgeListCache_();
     }
-    return { ok: true, results: results, counts: getCountsValues_() };
+    return { ok: true, results: results };
   });
+  result.counts = getCountsValues_(); // лише читання — після звільнення лока
+  return result;
 }
 
 function undoMany_(request, userName) {
-  return withScriptLock_(function() {
+  const result = withScriptLock_(function() {
     const ids = requestedIds_(request).map(normalizeId_);
     const cartridgeSheet = getSheet_(SHEETS.cartridges);
     const refillSheet = getSheet_(SHEETS.refills);
@@ -1034,12 +1098,14 @@ function undoMany_(request, userName) {
       journalSheet.getRange(journalSheet.getLastRow() + 1, 1, journalRows.length, JOURNAL_HEADERS.length).setValues(journalRows);
       invalidateCartridgeListCache_();
     }
-    return { ok: true, results: results, counts: getCountsValues_() };
+    return { ok: true, results: results };
   });
+  result.counts = getCountsValues_(); // лише читання — після звільнення лока
+  return result;
 }
 
 function editCartridge_(request, userName) {
-  return withScriptLock_(function() {
+  const result = withScriptLock_(function() {
     const id = normalizeId_(request.id);
     const reason = String(request.reason || '').trim();
     if (!id) throw new Error('ID обов’язковий.');
@@ -1082,16 +1148,17 @@ function editCartridge_(request, userName) {
       at: now, id: id, action: 'Ручна правка', before: before.status, after: after.status,
       user: userName, comment: JSON.stringify({ reason: reason, before: before, after: after }), source: 'ручна правка'
     });
-    invalidateCartridgeListCache_();
-    return Object.assign(getCartridge_({ id: id }), {
-      statusBefore: before.status, statusAfter: after.status, user: userName,
-      counts: getCountsValues_()
-    });
+    // Кеш списку й лічильників уже скинув appendJournal_.
+    return { id: id, statusBefore: before.status, statusAfter: after.status, user: userName };
+  });
+  return Object.assign(getCartridge_({ id: result.id }), {
+    statusBefore: result.statusBefore, statusAfter: result.statusAfter, user: result.user,
+    counts: getCountsValues_()
   });
 }
 
 function updateComment_(request, userName) {
-  return withScriptLock_(function() {
+  const written = withScriptLock_(function() {
     const id = normalizeId_(request.id);
     const comment = String(request.comment === null || request.comment === undefined ? '' : request.comment).trim();
     if (!id) throw new Error('ID обов’язковий.');
@@ -1108,12 +1175,13 @@ function updateComment_(request, userName) {
       at: updatedAt, id: id, action: 'Зміна коментаря', before: status, after: status,
       user: userName, comment: 'було: ' + oldComment + ' -> стало: ' + comment, source: 'ручна правка'
     });
-    invalidateCartridgeListCache_();
-    const result = getCartridge_({ id: id });
-    result.updatedAt = updatedAt;
-    result.cartridge.updatedAt = updatedAt;
-    return Object.assign(result, { ok: true });
+    // Кеш списку й лічильників уже скинув appendJournal_.
+    return { id: id, updatedAt: updatedAt };
   });
+  const result = getCartridge_({ id: written.id });
+  result.updatedAt = written.updatedAt;
+  result.cartridge.updatedAt = written.updatedAt;
+  return Object.assign(result, { ok: true });
 }
 
 function migrateJournalActionNames() {
@@ -1383,16 +1451,43 @@ function testStatsBackendStage7() {
   }
 }
 
+// Кеш «ID → номер рядка» у CacheService: при влучанні — одне читання рядка замість
+// getLastRow + читання всієї колонки ID + читання рядка. Рядок перевіряється за ID,
+// тож застарілий запис (ручне сортування/видалення в аркуші) просто веде до повного пошуку.
+const CARTRIDGE_ROW_CACHE_PREFIX = 'cartridge_row_';
+const CARTRIDGE_ROW_CACHE_SECONDS = 21600;
+
+function rememberCartridgeRows_(rowsById) {
+  const values = {};
+  Object.keys(rowsById).forEach(function(id) { values[CARTRIDGE_ROW_CACHE_PREFIX + id] = String(rowsById[id]); });
+  try { CacheService.getScriptCache().putAll(values, CARTRIDGE_ROW_CACHE_SECONDS); } catch (_) { /* Cache is optional. */ }
+}
+
 function findCartridge_(sheet, id) {
+  const target = normalizeId_(id);
+  const cache = CacheService.getScriptCache();
+  const cacheKey = CARTRIDGE_ROW_CACHE_PREFIX + target;
+  const cachedRow = Number(target ? cache.get(cacheKey) : 0);
+  if (Number.isInteger(cachedRow) && cachedRow >= 2) {
+    try {
+      const row = perfTime_('читання рядка картриджа за кешованим номером', function() {
+        return sheet.getRange(cachedRow, 1, 1, HEADERS.cartridges.length).getValues()[0];
+      });
+      if (normalizeId_(row[0]) === target) return { rowNumber: cachedRow, row: row };
+    } catch (_) { /* Row is outside the sheet now: fall back to the full search. */ }
+    cache.remove(cacheKey);
+  }
+  perfNote_('кеш рядка картриджа: MISS → повний пошук');
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return null;
-  const target = normalizeId_(id);
   const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
   let offset = -1;
   for (let i = 0; i < ids.length; i++) if (normalizeId_(ids[i][0]) === target) { offset = i; break; }
   if (offset < 0) return null;
   const rowNumber = offset + 2;
-  return { rowNumber: rowNumber, row: sheet.getRange(rowNumber, 1, 1, HEADERS.cartridges.length).getValues()[0] };
+  const result = { rowNumber: rowNumber, row: sheet.getRange(rowNumber, 1, 1, HEADERS.cartridges.length).getValues()[0] };
+  if (target) rememberCartridgeRows_({ [target]: rowNumber });
+  return result;
 }
 
 function latestJournalForId_(id) {
@@ -1408,7 +1503,7 @@ function latestJournalForId_(id) {
 
 function appendJournal_(event) {
   const sheet = getSheet_(SHEETS.journal);
-  ensureHeader_(sheet, JOURNAL_HEADERS);
+  ensureHeaderCached_(sheet, JOURNAL_HEADERS);
   const id = event.id === '—' ? '—' : normalizeId_(event.id);
   perfTime_('appendRow «Журнал»', function() {
     sheet.appendRow([event.at, id, event.action, event.before, event.after, event.user, event.comment, event.source]);
@@ -1736,8 +1831,10 @@ function withPerf_(value, request) {
   const entries = perf_.lines.map(function(line) {
     return { step: line.label, ms: line.ms, at: line.at, depth: line.depth };
   });
-  entries.push({ step: 'усього на сервері до JSON-відповіді', ms: Date.now() - perf_.t0, at: 0, depth: 0 });
-  return Object.assign({}, value, { _perf: entries });
+  const respondedAt = Date.now();
+  entries.push({ step: 'усього на сервері до JSON-відповіді', ms: respondedAt - perf_.t0, at: 0, depth: 0 });
+  // Мітки годинника сервера (epoch мс): фронтенд оцінює з ними плече «до doPost» і «після doPost».
+  return Object.assign({}, value, { _perf: entries, _perfClock: { serverReceivedAt: perf_.t0, serverRespondedAt: respondedAt } });
 }
 
 function perfLabel_(label) {
