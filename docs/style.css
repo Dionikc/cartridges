@@ -489,8 +489,9 @@ h2 { font-size: 1.2rem; }
 .directory-panel .data-table { min-width: 850px; }
 .directory-panel .data-table td input { min-width: 90px; min-height: 34px; }
 .journal-filters { padding: .8rem; }
-.journal-table { min-width: 960px; }
-.journal-table td:nth-child(7) { min-width: 220px; max-width: 520px; white-space: normal; overflow-wrap: anywhere; }
+.journal-table { min-width: 1080px; }
+.journal-table td:nth-child(3) { min-width: 120px; max-width: 220px; white-space: normal; overflow-wrap: anywhere; }
+.journal-table td:nth-child(8) { min-width: 220px; max-width: 520px; white-space: normal; overflow-wrap: anywhere; }
 .source-badge { display: inline-block; padding: .2rem .45rem; border-radius: 999px; font-size: .8rem; white-space: nowrap; background: #263444; }
 .source-scan { color: #adf4d3; background: #12372d; }
 .source-edit { color: #d7e7ff; background: #16304b; }

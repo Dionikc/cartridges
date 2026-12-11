@@ -493,6 +493,9 @@ function getJournal_(request) {
   const userFilter = optionalJournalFilter_(request.user);
   const sourceFilter = optionalJournalFilter_(request.source);
   const actionFilter = optionalJournalFilter_(request.actionFilter);
+  const departmentFilter = optionalJournalFilter_(request.department);
+  // Відділення в Журналі не зберігається: беремо його з «Картриджі» за ID (одна карта на запит).
+  const departmentById = cartridgeDepartmentsById_();
   if (from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) throw new Error('Некоректна дата «від».');
   if (to && !/^\d{4}-\d{2}-\d{2}$/.test(to)) throw new Error('Некоректна дата «до».');
   if ((from && isNaN(new Date(from).getTime())) || (to && isNaN(new Date(to).getTime()))) throw new Error('Некоректна дата фільтра.');
@@ -513,12 +516,36 @@ function getJournal_(request) {
       if (sourceFilter && String(row[7] || '').trim() !== sourceFilter) continue;
       const actionName = displayActionName_(row[2]);
       if (actionFilter && actionName !== displayActionName_(actionFilter)) continue;
-      matches.push({ at: row[0], id: normalizeId_(row[1]), action: actionName, statusBefore: row[3], statusAfter: row[4], user: row[5], comment: row[6], source: row[7] });
+      const entryId = normalizeId_(row[1]);
+      const department = departmentById[entryId] || '';
+      if (departmentFilter && department !== departmentFilter) continue;
+      matches.push({ at: row[0], id: entryId, department: department, action: actionName, statusBefore: row[3], statusAfter: row[4], user: row[5], comment: row[6], source: row[7] });
       if (matches.length >= offset + limit + 1) break;
     }
     end = start - 1;
   }
   return { ok: true, entries: matches.slice(offset, offset + limit), hasMore: matches.length > offset + limit || end >= 2 };
+}
+
+// Карта «ID → Відділ». Спершу кеш listCartridges (без звернення до Таблиці),
+// інакше одне пакетне читання колонок ID…Відділ аркуша «Картриджі».
+function cartridgeDepartmentsById_() {
+  const map = {};
+  const cached = CacheService.getScriptCache().get(CARTRIDGES_CACHE_KEY);
+  if (cached) {
+    try {
+      (JSON.parse(cached).cartridges || []).forEach(function(item) {
+        const id = normalizeId_(item.id);
+        if (id && map[id] === undefined) map[id] = String(item.department || '').trim();
+      });
+      return map;
+    } catch (_) { /* Fall back to the sheet. */ }
+  }
+  bodyValues_(getSheet_(SHEETS.cartridges), 3).forEach(function(row) {
+    const id = normalizeId_(row[0]);
+    if (id && map[id] === undefined) map[id] = String(row[2] || '').trim();
+  });
+  return map;
 }
 
 function optionalJournalFilter_(value) {
@@ -546,21 +573,21 @@ function displayActionName_(value) {
 function testGetJournalFilters() {
   const baseline = getJournal_({ limit: 100, offset: 0 });
   const sample = (baseline.entries || []).filter(function(entry) {
-    return entry.at && entry.id && entry.user && entry.source && entry.action;
+    return entry.at && entry.id && entry.department && entry.user && entry.source && entry.action;
   })[0];
   if (!sample) throw new Error('Для тесту потрібен хоча б один запис Журналу з усіма фільтрованими полями.');
   const day = Utilities.formatDate(toDate_(sample.at), Session.getScriptTimeZone(), 'yyyy-MM-dd');
   const filters = [
     { from: day }, { to: day }, { id: String(sample.id) }, { user: String(sample.user) },
-    { source: String(sample.source) }, { actionFilter: String(sample.action) }
+    { source: String(sample.source) }, { actionFilter: String(sample.action) }, { department: String(sample.department) }
   ];
   filters.forEach(function(filter) { assertJournalQueryMatches_(filter); });
   assertJournalQueryMatches_({
     from: day, to: day, id: String(sample.id), user: String(sample.user),
-    source: String(sample.source), actionFilter: String(sample.action)
+    source: String(sample.source), actionFilter: String(sample.action), department: String(sample.department)
   });
 
-  const emptyFilters = getJournal_({ from: '', to: '', id: '', user: '', source: '', actionFilter: '', limit: 100, offset: 0 });
+  const emptyFilters = getJournal_({ from: '', to: '', id: '', user: '', source: '', actionFilter: '', department: '', limit: 100, offset: 0 });
   assertEqual_(JSON.stringify(emptyFilters.entries.map(function(entry) { return [entry.at, entry.id, entry.action]; })),
     JSON.stringify(baseline.entries.map(function(entry) { return [entry.at, entry.id, entry.action]; })), 'Порожні фільтри як відсутні');
   Logger.log('OK: Журнал без фільтрів, кожен фільтр окремо, усі фільтри разом і порожні фільтри.');
@@ -573,6 +600,7 @@ function assertJournalQueryMatches_(filters) {
     if (filters.user && String(entry.user).trim().toLocaleLowerCase() !== String(filters.user).trim().toLocaleLowerCase()) throw new Error('Фільтр користувача не застосовано.');
     if (filters.source && String(entry.source).trim() !== String(filters.source).trim()) throw new Error('Фільтр джерела не застосовано.');
     if (filters.actionFilter && String(entry.action).trim() !== String(filters.actionFilter).trim()) throw new Error('Фільтр дії не застосовано.');
+    if (filters.department && String(entry.department).trim() !== String(filters.department).trim()) throw new Error('Фільтр відділення не застосовано.');
     const day = Utilities.formatDate(toDate_(entry.at), Session.getScriptTimeZone(), 'yyyy-MM-dd');
     if (filters.from && day < filters.from) throw new Error('Фільтр дати «від» не застосовано.');
     if (filters.to && day > filters.to) throw new Error('Фільтр дати «до» не застосовано.');
