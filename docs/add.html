@@ -60,10 +60,10 @@
     <details class="card print-settings add-controls">
       <summary>Налаштування наклейок і друку</summary>
       <div class="print-settings-grid">
-        <div><label for="label-width">Ширина, мм</label><input id="label-width" type="number" min="20" max="200" step="1" value="30"></div>
-        <div><label for="label-height">Висота, мм</label><input id="label-height" type="number" min="15" max="150" step="1" value="20"></div>
+        <div><label for="label-width">Ширина, мм</label><input id="label-width" type="number" min="20" max="200" step="1" value="40"></div>
+        <div><label for="label-height">Висота, мм</label><input id="label-height" type="number" min="15" max="150" step="1" value="25"></div>
         <div><label for="labels-per-row">Наклейок у рядку</label><input id="labels-per-row" type="number" min="1" max="8" step="1" value="3"></div>
-        <div><label for="label-gap">Проміжок, мм</label><input id="label-gap" type="number" min="0" max="20" step="0.5" value="3"></div>
+        <div><label for="label-gap">Проміжок, мм</label><input id="label-gap" type="number" min="0" max="20" step="0.5" value="0"></div>
         <label class="check-row print-comment-setting" for="print-comment"><input id="print-comment" type="checkbox"><span>Друкувати коментар</span></label>
       </div>
       <p id="comment-fit-warning" class="message warning hidden" role="status">Коментар не влазить при такому розмірі наклейки й не буде надрукований.</p>
@@ -138,9 +138,10 @@
           const value = Number(saved[key]);
           if (Number.isFinite(value) && value >= min && value <= max) input.value = String(value);
         });
-        if (Number(saved.width) === 40 && Number(saved.height) === 30) {
-          settingInputs.width.value = '30';
-          settingInputs.height.value = '20';
+        if (Number(saved.width) === 30 && Number(saved.height) === 20) {
+          settingInputs.width.value = '40';
+          settingInputs.height.value = '25';
+          if (Number(saved.gap) === 3) settingInputs.gap.value = '0';
         }
         if (typeof saved.printComment === 'boolean') printCommentInput.checked = saved.printComment;
       } catch (_) {
@@ -161,10 +162,10 @@
       printOutput.style.setProperty('--label-height', `${settings.height}mm`);
       printOutput.style.setProperty('--labels-per-row', settings.columns);
       printOutput.style.setProperty('--label-gap', `${settings.gap}mm`);
-      const quietZone = 1.2;
+      const quietZone = 1.6;
       const qrSize = Math.max(1, Math.min(
-        settings.height - 2 - 0.4 - quietZone * 2,
-        settings.width - 2 - 0.4 - quietZone * 2 - 11 - 0.7
+        settings.height - 1 - 0.4 - quietZone * 2,
+        settings.width - 1 - 0.4 - quietZone * 2 - 11 - 0.7
       ));
       printOutput.style.setProperty('--label-qr-size', `${qrSize}mm`);
       printOutput.style.setProperty('--label-quiet-zone', `${quietZone}mm`);
@@ -197,7 +198,7 @@
       department.className = 'label-department';
       department.textContent = String(cartridge.department || '').toLocaleUpperCase('uk-UA');
       const departmentLength = department.textContent.length;
-      const departmentFont = Math.max(6, 8 - Math.max(0, departmentLength - 8) * 0.15);
+      const departmentFont = Math.max(6, 9.5 - Math.max(0, departmentLength - 8) * 0.2);
       department.style.fontSize = `${departmentFont}pt`;
       const textBlock = document.createElement('div');
       textBlock.className = 'label-text';
@@ -217,10 +218,11 @@
       article.append(link);
 
       if (!window.QRCode) throw new Error('Не завантажилася бібліотека QR-кодів. Перевірте підключення до інтернету.');
+      const qrPrintPixels = 480;
       new QRCode(qrHost, {
         text: qrUrl,
-        width: 160,
-        height: 160,
+        width: qrPrintPixels,
+        height: qrPrintPixels,
         colorDark: '#000000',
         colorLight: '#ffffff',
         correctLevel: QRCode.CorrectLevel.M
