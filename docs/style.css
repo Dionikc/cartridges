@@ -199,15 +199,15 @@ h2 { font-size: 1.2rem; }
 .label-actions p { margin: 0; }
 #print-output { width: 100%; overflow-x: auto; }
 .labels-grid { display: flex; width: max-content; flex-flow: row wrap; align-content: flex-start; gap: var(--label-gap, 0mm); padding: 2px; }
-.print-label { position: relative; display: grid; box-sizing: border-box; flex: 0 0 var(--label-width, 40mm); width: var(--label-width, 40mm); height: var(--label-height, 25mm); min-height: var(--label-height, 25mm); grid-template-columns: calc(var(--label-qr-size, 20mm) + 2 * var(--label-quiet-zone, 1.6mm)) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: center; column-gap: .7mm; overflow: visible; margin-bottom: 5mm; padding: .5mm; border: .2mm dashed #607184; border-radius: 2mm; color: #101820; background: #fff; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; text-align: left; break-inside: avoid; page-break-inside: avoid; }
+.print-label { position: relative; display: grid; box-sizing: border-box; flex: 0 0 var(--label-width, 40mm); width: var(--label-width, 40mm); height: var(--label-height, 25mm); min-height: var(--label-height, 25mm); grid-template-columns: calc(var(--label-qr-size, 20mm) + 2 * var(--label-quiet-zone, 1.6mm)) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); align-items: center; column-gap: .7mm; overflow: visible; margin-bottom: 5mm; padding: .5mm; border: 0; outline: .2mm dashed #607184; outline-offset: -.2mm; border-radius: 2mm; color: #101820; background: #fff; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; text-align: left; break-inside: avoid; page-break-inside: avoid; }
 .label-qr { display: grid; width: calc(var(--label-qr-size, 20mm) + 2 * var(--label-quiet-zone, 1.6mm)); height: calc(var(--label-qr-size, 20mm) + 2 * var(--label-quiet-zone, 1.6mm)); flex: 0 0 auto; place-items: center; padding: var(--label-quiet-zone, 1.6mm); background: #fff; }
-.label-qr img, .label-qr canvas { width: var(--label-qr-size, 20mm) !important; height: var(--label-qr-size, 20mm) !important; }
+.label-qr svg { display: block; width: var(--label-qr-size, 20mm); height: var(--label-qr-size, 20mm); shape-rendering: crispEdges; }
 .label-text-box { position: relative; box-sizing: border-box; width: var(--label-text-width, 14.3mm); height: var(--label-text-height, 23.6mm); min-width: 0; min-height: 0; flex: 0 0 auto; align-self: center; overflow: hidden; }
 .label-text { box-sizing: border-box; display: flex; width: 100%; height: 100%; min-width: 0; flex-direction: column; align-items: flex-start; justify-content: center; justify-content: safe center; gap: .5mm; overflow: hidden; font-family: inherit; text-align: left; transform: rotate(180deg); transform-origin: center center; }
 .label-id { display: block; flex: 0 0 auto; max-width: 100%; overflow: hidden; color: #18212a; font-size: 12pt; font-weight: 700; line-height: 1.1; white-space: nowrap; }
 .label-department { display: block; flex: 0 0 auto; max-width: 100%; overflow: hidden; color: #101820; font-weight: 700; line-height: 1.15; text-align: left; overflow-wrap: anywhere; white-space: normal; }
-.label-department.is-clamped { display: -webkit-box; text-overflow: ellipsis; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.label-comment { display: block; flex: 0 0 auto; max-width: 100%; overflow: hidden; color: #344252; font-size: 8pt; font-weight: 700; line-height: 1.1; text-overflow: ellipsis; white-space: nowrap; }
+.label-department.is-clamped { display: -webkit-box; text-overflow: ellipsis; -webkit-box-orient: vertical; -webkit-line-clamp: var(--department-lines, 2); }
+.label-comment { display: block; flex: 0 0 auto; max-width: 100%; overflow: hidden; color: #344252; font-size: 8pt; font-weight: 700; line-height: 1.1; overflow-wrap: anywhere; white-space: normal; }
 .small-labels .print-label.has-comment .label-comment { display: none; }
 .label-qr-link { position: absolute; top: calc(100% + .4mm); left: 0; width: 100%; max-height: 4mm; overflow: hidden; color: #3c4b5b; font-family: inherit; font-size: 5pt; line-height: 1; overflow-wrap: anywhere; }
 .comment-owner { margin: .25rem 0; padding: .65rem .8rem; border-left: 3px solid var(--cyan); border-radius: 6px; color: #d9f8ff; background: #15313a; font-weight: 700; overflow-wrap: anywhere; }
@@ -414,7 +414,7 @@ h2 { font-size: 1.2rem; }
   #print-output, #print-output * { visibility: visible !important; }
   #print-output { position: absolute; top: 0; left: 0; display: block !important; width: max-content; max-width: none; margin: 0; padding: 0; overflow: visible; }
   .labels-grid { display: flex; width: max-content; flex-flow: row wrap; align-content: flex-start; gap: var(--label-gap, 0mm); padding: 0; }
-  .print-label { box-sizing: border-box; flex: 0 0 var(--label-width, 40mm); width: var(--label-width, 40mm); height: var(--label-height, 25mm); min-height: var(--label-height, 25mm); overflow: hidden; margin: 0; padding: .5mm; border: .2mm solid #bbb; border-radius: 0; color: #000; background: #fff; box-shadow: none; break-inside: avoid; page-break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .print-label { box-sizing: border-box; flex: 0 0 var(--label-width, 40mm); width: var(--label-width, 40mm); height: var(--label-height, 25mm); min-height: var(--label-height, 25mm); overflow: hidden; margin: 0; padding: .5mm; border: 0; outline: none; border-radius: 0; color: #000; background: #fff; box-shadow: none; break-inside: avoid; page-break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .label-qr-link { display: none !important; }
 }
 

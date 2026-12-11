@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b1017">
   <title>Додати + Друк QR — Облік картриджів</title>
   <link rel="stylesheet" href="./style.css">
-  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 </head>
 <body>
   <div data-site-nav></div>
@@ -165,15 +165,15 @@
       labelsGrid.style.width = `${settings.columns * settings.width + (settings.columns - 1) * settings.gap}mm`;
       const quietZone = 1.6;
       const qrSize = Math.max(1, Math.min(
-        settings.height - 1 - 0.4 - quietZone * 2,
-        settings.width - 1 - 0.4 - quietZone * 2 - 11 - 0.7
+        settings.height - 1 - quietZone * 2,
+        settings.width - 1 - quietZone * 2 - 11 - 0.7
       ));
       printOutput.style.setProperty('--label-qr-size', `${qrSize}mm`);
       printOutput.style.setProperty('--label-qr-box-size', `${qrSize + quietZone * 2}mm`);
       printOutput.style.setProperty('--label-quiet-zone', `${quietZone}mm`);
-      // Фіксована область тексту: ширина наклейки − поля (2×0.5) − рамка (2×0.2) − QR із тихою зоною − проміжок 0.7 мм.
-      const textWidth = Math.max(1, settings.width - 1 - 0.4 - (qrSize + quietZone * 2) - 0.7);
-      const textHeight = Math.max(1, settings.height - 1 - 0.4);
+      // Фіксована область тексту: ширина наклейки − поля (2×0.5) − QR із тихою зоною − проміжок 0.7 мм. Рамки немає.
+      const textWidth = Math.max(1, settings.width - 1 - (qrSize + quietZone * 2) - 0.7);
+      const textHeight = Math.max(1, settings.height - 1);
       printOutput.style.setProperty('--label-text-width', `${textWidth}mm`);
       printOutput.style.setProperty('--label-text-height', `${textHeight}mm`);
       printOutput.classList.toggle('small-labels', settings.width < 35 || settings.height < 25);
@@ -189,6 +189,36 @@
       return `${base}${base.includes('?') ? '&' : '?'}c=${encodeURIComponent(id)}`;
     }
 
+    // QR як інлайн SVG: кожен модуль — квадрат 1×1 у viewBox, тому друк чіткий на будь-якому фізичному розмірі.
+    function buildQrSvg(text) {
+      if (typeof window.qrcode !== 'function') throw new Error('Не завантажилася бібліотека QR-кодів. Перевірте підключення до інтернету.');
+      if (qrcode.stringToBytesFuncs && qrcode.stringToBytesFuncs['UTF-8']) qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
+      const qr = qrcode(0, 'M');
+      qr.addData(text, 'Byte');
+      qr.make();
+      const count = qr.getModuleCount();
+      let path = '';
+      for (let row = 0; row < count; row += 1) {
+        for (let column = 0; column < count; column += 1) {
+          if (qr.isDark(row, column)) path += `M${column} ${row}h1v1h-1z`;
+        }
+      }
+      const svgNs = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(svgNs, 'svg');
+      svg.setAttribute('viewBox', `0 0 ${count} ${count}`);
+      svg.setAttribute('shape-rendering', 'crispEdges');
+      svg.setAttribute('aria-hidden', 'true');
+      const background = document.createElementNS(svgNs, 'rect');
+      background.setAttribute('width', count);
+      background.setAttribute('height', count);
+      background.setAttribute('fill', '#ffffff');
+      const modules = document.createElementNS(svgNs, 'path');
+      modules.setAttribute('d', path);
+      modules.setAttribute('fill', '#000000');
+      svg.append(background, modules);
+      return svg;
+    }
+
     function makeLabel(cartridge) {
       const article = document.createElement('article');
       article.className = 'print-label';
@@ -198,13 +228,15 @@
       const id = String(cartridge.id || '').trim();
       const qrUrl = labelLink(id);
       qrHost.setAttribute('aria-label', `QR-код для ${id}`);
+      qrHost.append(buildQrSvg(qrUrl));
       const idText = document.createElement('strong');
       idText.className = 'label-id';
       idText.textContent = id;
       const department = document.createElement('strong');
       department.className = 'label-department';
-      department.textContent = String(cartridge.department || '').toLocaleUpperCase('uk-UA');
-      department.style.fontSize = '36pt';
+      const departmentName = String(cartridge.department || '').toLocaleUpperCase('uk-UA');
+      department.textContent = departmentName;
+      department.title = departmentName;
       // Зовнішній контейнер має фіксований розмір і обрізає вміст; повертається лише внутрішній блок.
       const textBox = document.createElement('div');
       textBox.className = 'label-text-box';
@@ -217,8 +249,7 @@
         article.classList.add('has-comment');
         const commentText = document.createElement('span');
         commentText.className = 'label-comment';
-        commentText.textContent = comment.length > 40 ? comment.slice(0, 39).trimEnd() + '.' : comment;
-        commentText.dataset.printText = commentText.textContent;
+        commentText.textContent = comment; // Коментар друкується повністю.
         commentText.title = comment;
         textBlock.append(commentText);
       }
@@ -227,158 +258,140 @@
       link.className = 'label-qr-link';
       link.textContent = qrUrl;
       article.append(link);
-
-      if (!window.QRCode) throw new Error('Не завантажилася бібліотека QR-кодів. Перевірте підключення до інтернету.');
-      const qrPrintPixels = 480;
-      new QRCode(qrHost, {
-        text: qrUrl,
-        width: qrPrintPixels,
-        height: qrPrintPixels,
-        colorDark: '#000000',
-        colorLight: '#ffffff',
-        correctLevel: QRCode.CorrectLevel.M
-      });
-      [qrHost.querySelector('canvas'), qrHost.querySelector('img')].filter(Boolean).forEach(bitmap => {
-        if (bitmap instanceof HTMLCanvasElement) {
-          if (bitmap.width !== qrPrintPixels) bitmap.width = qrPrintPixels;
-          if (bitmap.height !== qrPrintPixels) bitmap.height = qrPrintPixels;
-        } else {
-          bitmap.width = qrPrintPixels;
-          bitmap.height = qrPrintPixels;
-        }
-      });
       return article;
     }
 
-    function logQrPrintDimensions() {
-      const qrHost = labelsGrid.querySelector('.label-qr');
-      if (!qrHost) return;
-      const canvas = qrHost.querySelector('canvas');
-      const image = qrHost.querySelector('img');
-      const visibleBitmap = canvas || image;
-      if (!visibleBitmap) return;
-      const log = () => {
-        const cssWidthPx = parseFloat(getComputedStyle(visibleBitmap).width) || 0;
-        const printWidthMm = cssWidthPx * 25.4 / 96;
-        console.log('[QR наклейки] Canvas px:', canvas ? `${canvas.width}×${canvas.height}` : 'немає',
-          '| IMG natural px:', image ? `${image.naturalWidth}×${image.naturalHeight}` : 'немає',
-          '| фізичний бік:', `${printWidthMm.toFixed(2)} мм`,
-          '| ефективна щільність:', `${printWidthMm ? (visibleBitmap.width * 25.4 / printWidthMm).toFixed(0) : 0} dpi`);
-      };
-      if (image && !image.complete) image.addEventListener('load', log, { once: true });
-      else log();
-    }
-
+    // Пріоритет місця в текстовому блоці: ID (1 рядок, фіксований кегль) → повний коментар → відділення в залишок.
     const LABEL_FONT = {
       step: 0.25,
-      departmentMax: 36, departmentMin: 6,
-      idMax: 18, idMin: 5.5,
-      commentMax: 12, commentMin: 5
+      id: 9, idMin: 5.5,
+      commentMax: 9, commentMin: 6, commentFallbackMin: 5, commentPreferredLines: 3,
+      departmentMax: 36, departmentMin: 6, departmentClampMin: 5
     };
 
-    // Найбільший кегль із сітки min..max (крок 0.25 pt), для якого fits() повертає true; null, якщо жоден.
-    function largestFittingSize(min, max, apply, fits) {
+    // Найбільший кегль із сітки min..max (крок 0.25 pt), для якого fits(size) повертає true; null, якщо жоден.
+    function largestFittingSize(min, max, fits) {
       const steps = Math.floor((max - min) / LABEL_FONT.step + 1e-6);
       let low = 0, high = steps, best = null;
       while (low <= high) {
         const middle = Math.floor((low + high) / 2);
         const size = min + middle * LABEL_FONT.step;
-        apply(size);
-        if (fits()) { best = size; low = middle + 1; } else { high = middle - 1; }
+        if (fits(size)) { best = size; low = middle + 1; } else { high = middle - 1; }
       }
-      if (best !== null) apply(best);
       return best;
     }
 
-    function fitsWidth(element) {
-      return element.scrollWidth <= element.clientWidth;
+    function ptToPx(size) {
+      return size * 96 / 72;
     }
 
-    function departmentLineCount(department) {
-      const lineHeight = parseFloat(getComputedStyle(department).lineHeight) || 1;
-      return Math.round(department.offsetHeight / lineHeight);
+    function lineCount(element) {
+      const lineHeight = parseFloat(getComputedStyle(element).lineHeight) || 1;
+      return Math.round(element.offsetHeight / lineHeight);
     }
 
-    // Висота вмісту, виміряна за дочірніми елементами (scrollHeight не бачить переповнення вгору при центруванні).
-    function textContentHeight(textBlock) {
-      const visible = [...textBlock.children].filter(child => getComputedStyle(child).display !== 'none');
-      const gap = parseFloat(getComputedStyle(textBlock).rowGap) || 0;
-      return visible.reduce((sum, child) => sum + child.offsetHeight, 0) + gap * Math.max(0, visible.length - 1);
+    function isShown(element) {
+      return Boolean(element) && getComputedStyle(element).display !== 'none';
     }
 
-    function fitIdFont(id, maxSize) {
-      const max = Math.max(LABEL_FONT.idMin, Math.min(LABEL_FONT.idMax, maxSize));
-      const size = largestFittingSize(LABEL_FONT.idMin, max, value => { id.style.fontSize = `${value}pt`; }, () => fitsWidth(id));
-      if (size === null) id.style.fontSize = `${LABEL_FONT.idMin}pt`;
-      return size ?? LABEL_FONT.idMin;
+    function fitIdFont(id) {
+      const size = largestFittingSize(LABEL_FONT.idMin, LABEL_FONT.id, value => {
+        id.style.fontSize = `${value}pt`;
+        return id.scrollWidth <= id.clientWidth;
+      }) ?? LABEL_FONT.idMin;
+      id.style.fontSize = `${size}pt`;
     }
 
-    function fitCommentFont(comment, maxSize) {
-      const text = comment.dataset.printText || comment.textContent || '';
+    // Коментар: повністю, бажано ≤3 рядки, кегль до 6 pt; якщо задовгий — більше рядків, далі до 5 pt.
+    // Лише коли він не влазить навіть так, обрізається з «…» і показується попередження.
+    function fitCommentFont(comment, maxHeight) {
+      const text = comment.title || comment.textContent || '';
       comment.textContent = text;
-      comment.style.display = '';
-      if (getComputedStyle(comment).display === 'none') return true; // Приховано налаштуваннями малої наклейки.
-      const max = Math.max(LABEL_FONT.commentMin, Math.min(LABEL_FONT.commentMax, maxSize));
-      const size = largestFittingSize(LABEL_FONT.commentMin, max, value => { comment.style.fontSize = `${value}pt`; }, () => fitsWidth(comment));
-      if (size !== null) return true;
-      comment.style.fontSize = `${LABEL_FONT.commentMin}pt`;
-      const characters = [...text];
-      for (let length = characters.length - 1; length > 0; length -= 1) {
-        comment.textContent = characters.slice(0, length).join('').trimEnd() + '…';
-        if (fitsWidth(comment)) return true;
+      const fits = (size, maxLines) => {
+        comment.style.fontSize = `${size}pt`;
+        return lineCount(comment) <= maxLines && comment.offsetHeight <= maxHeight && comment.scrollWidth <= comment.clientWidth;
+      };
+      // Спершу цілими словами (не дрібніше 6 pt), потім із переносом посеред слова.
+      for (const wrap of ['normal', 'anywhere']) {
+        comment.style.overflowWrap = wrap;
+        let size = largestFittingSize(LABEL_FONT.commentMin, LABEL_FONT.commentMax, value => fits(value, LABEL_FONT.commentPreferredLines));
+        if (size === null) size = largestFittingSize(wrap === 'normal' ? LABEL_FONT.commentMin : LABEL_FONT.commentFallbackMin, LABEL_FONT.commentMin, value => fits(value, Infinity));
+        if (size !== null) {
+          fits(size, Infinity);
+          return true;
+        }
       }
-      comment.style.display = 'none';
+      comment.style.fontSize = `${LABEL_FONT.commentFallbackMin}pt`;
+      const characters = [...text];
+      let low = 1, high = characters.length - 1, best = 0;
+      while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        comment.textContent = characters.slice(0, middle).join('').trimEnd() + '…';
+        if (comment.offsetHeight <= maxHeight) { best = middle; low = middle + 1; } else { high = middle - 1; }
+      }
+      if (best) comment.textContent = characters.slice(0, best).join('').trimEnd() + '…';
+      else comment.style.display = 'none';
       return false;
     }
 
-    function layoutLabelText(parts, departmentSize, maxDepartmentLines) {
-      const { textBox, textBlock, department, id, comment } = parts;
+    // Відділення: найбільший кегль, з яким воно вміщується в 1–2 рядки в залишку висоти;
+    // інакше обрізається з «…» до 2 (або 1) рядків, не забираючи місце в ID і коментаря.
+    function fitDepartmentFont(department, maxHeight) {
       department.classList.remove('is-clamped');
-      department.style.fontSize = `${departmentSize}pt`;
-      const idSize = fitIdFont(id, departmentSize - LABEL_FONT.step);
-      let commentFits = true;
-      if (comment && !parts.commentDropped) commentFits = fitCommentFont(comment, idSize - LABEL_FONT.step);
-      parts.commentFits = commentFits;
-      return departmentLineCount(department) <= maxDepartmentLines
-        && textContentHeight(textBlock) <= textBox.clientHeight
-        && textBlock.scrollWidth <= textBox.clientWidth;
-    }
-
-    // Порядок спроб: відділення у ≤2 рядки; якщо назва задовга — більше рядків, але в межах області;
-    // далі без коментаря; останній варіант — мінімальний кегль з обрізанням відділення до 2 рядків.
-    function fitLabelText(parts) {
-      const search = maxLines => {
-        let lastFits = false;
-        const size = largestFittingSize(LABEL_FONT.departmentMin, LABEL_FONT.departmentMax,
-          value => { lastFits = layoutLabelText(parts, value, maxLines); }, () => lastFits);
-        return size === null ? null : { size, maxLines };
+      department.style.removeProperty('--department-lines');
+      department.style.display = '';
+      // Цілі слова, якщо кегль не набагато менший (≥70%) за варіант із переносом посеред слова;
+      // обрізання з «…» лише коли не вийшло жодним способом.
+      const sizeFor = wrap => {
+        department.style.overflowWrap = wrap;
+        return largestFittingSize(LABEL_FONT.departmentMin, LABEL_FONT.departmentMax, value => {
+          department.style.fontSize = `${value}pt`;
+          return lineCount(department) <= 2 && department.offsetHeight <= maxHeight && department.scrollWidth <= department.clientWidth;
+        });
       };
-      let result = search(2) || search(Infinity);
-      if (!result && parts.comment) {
-        parts.commentDropped = true;
-        parts.comment.style.display = 'none';
-        result = search(2) || search(Infinity);
+      const wholeWords = sizeFor('normal');
+      const anywhere = sizeFor('anywhere');
+      const useWholeWords = wholeWords !== null && (anywhere === null || wholeWords >= anywhere * 0.7);
+      const size = useWholeWords ? wholeWords : anywhere;
+      department.style.overflowWrap = useWholeWords ? 'normal' : 'anywhere';
+      if (size !== null) {
+        department.style.fontSize = `${size}pt`;
+        return;
       }
-      if (result) {
-        layoutLabelText(parts, result.size, result.maxLines);
-      } else {
-        layoutLabelText(parts, LABEL_FONT.departmentMin, Infinity);
-        parts.department.classList.add('is-clamped');
+      const lineHeightRatio = parseFloat(getComputedStyle(department).lineHeight) / parseFloat(getComputedStyle(department).fontSize) || 1.15;
+      for (let value = LABEL_FONT.departmentMin; value >= LABEL_FONT.departmentClampMin; value -= LABEL_FONT.step) {
+        const lines = Math.min(2, Math.floor(maxHeight / (ptToPx(value) * lineHeightRatio)));
+        if (lines >= 1) {
+          department.style.fontSize = `${value}pt`;
+          department.style.setProperty('--department-lines', lines);
+          department.classList.add('is-clamped');
+          return;
+        }
       }
-      return !parts.commentDropped && parts.commentFits !== false;
+      department.style.display = 'none';
     }
 
     function fitLabelTypography() {
       labelsGrid.querySelectorAll('.print-label').forEach(label => {
-        const parts = {
-          textBox: label.querySelector('.label-text-box'),
-          textBlock: label.querySelector('.label-text'),
-          department: label.querySelector('.label-department'),
-          id: label.querySelector('.label-id'),
-          comment: label.querySelector('.label-comment')
-        };
-        if (!parts.textBox || !parts.textBlock || !parts.department || !parts.id) return;
-        if (!fitLabelText(parts) && parts.comment) commentFitWarning.classList.remove('hidden');
+        const textBox = label.querySelector('.label-text-box');
+        const textBlock = label.querySelector('.label-text');
+        const department = label.querySelector('.label-department');
+        const id = label.querySelector('.label-id');
+        const comment = label.querySelector('.label-comment');
+        if (!textBox || !textBlock || !department || !id) return;
+        const height = textBox.clientHeight;
+        const gap = parseFloat(getComputedStyle(textBlock).rowGap) || 0;
+
+        fitIdFont(id);
+        let used = id.offsetHeight;
+        if (isShown(comment)) {
+          // Мінімальний запас під один рядок відділення, решту висоти може взяти коментар.
+          const departmentReserve = ptToPx(LABEL_FONT.departmentClampMin) * 1.15 + gap;
+          const commentFits = fitCommentFont(comment, height - used - gap - departmentReserve);
+          if (!commentFits) commentFitWarning.classList.remove('hidden');
+          if (isShown(comment)) used += gap + comment.offsetHeight;
+        }
+        fitDepartmentFont(department, height - used - gap);
       });
     }
 
@@ -400,10 +413,7 @@
       applyPrintSettings();
       printOutput.classList.toggle('hidden', cartridges.length === 0);
       labelActions.classList.toggle('hidden', cartridges.length === 0);
-      if (cartridges.length) {
-        fitLabelTypography();
-        logQrPrintDimensions();
-      }
+      if (cartridges.length) fitLabelTypography();
       labelCount.textContent = `Наклейок підготовлено: ${cartridges.length}.`;
     }
 
