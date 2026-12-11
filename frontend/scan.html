@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#155eef">
+  <title>Сканування — Облік картриджів</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.9/html5-qrcode.min.js"></script>
+</head>
+<body>
+  <div data-site-nav></div>
+  <main class="page scan-page">
+    <section class="card stack" aria-labelledby="scan-title">
+      <h1 id="scan-title">Сканування картриджа</h1>
+      <div>
+        <label for="cartridge-input">ID картриджа або QR-посилання</label>
+        <input id="cartridge-input" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="000123" aria-describedby="input-hint">
+        <p id="input-hint" class="muted">USB-сканер: відскануйте етикетку. Enter запускає дію.</p>
+      </div>
+      <div class="row">
+        <button id="scan-button" type="button">Обробити ID</button>
+        <button id="camera-button" type="button" class="secondary">Сканувати камерою</button>
+      </div>
+      <div>
+        <span class="scan-mode-label">Режим</span>
+        <div id="scan-mode-buttons" class="scan-mode-buttons" role="group" aria-label="Режим">
+          <button type="button" class="scan-mode-button" data-mode="auto" aria-pressed="true">Авто</button>
+          <button type="button" class="scan-mode-button" data-mode="B" aria-pressed="false">Відправка</button>
+          <button type="button" class="scan-mode-button" data-mode="C" aria-pressed="false">Повернення</button>
+          <button type="button" class="scan-mode-button" data-mode="D" aria-pressed="false">Видача</button>
+        </div>
+      </div>
+      <fieldset class="input-source-picker">
+        <legend>Спосіб введення</legend>
+        <label><input type="radio" name="input-source" value="usb" checked><span>USB-сканер</span></label>
+        <label><input type="radio" name="input-source" value="camera"><span>Камера</span></label>
+        <label><input type="radio" name="input-source" value="manual"><span>Ручне введення</span></label>
+      </fieldset>
+    </section>
+
+      <section id="camera-panel" class="card stack hidden" tabindex="-1" aria-label="Сканер камери">
+      <div class="topbar"><strong>Наведіть камеру на QR-код</strong><button id="close-camera" class="secondary" type="button">Закрити камеру</button></div>
+      <div id="reader-frame"><div id="reader"></div></div>
+    </section>
+
+    <section id="work-panel" class="card stack hidden" aria-labelledby="work-title">
+      <h2 id="work-title">Оберіть тип роботи</h2>
+      <p id="work-owner" class="comment-owner hidden"></p>
+      <div id="work-options" class="type-options"></div>
+      <button id="confirm-work" type="button">Підтвердити та відправити</button>
+    </section>
+
+    <section class="card" aria-labelledby="recent-title">
+      <h2 id="recent-title">Останні дії</h2>
+      <p id="recent-empty" class="muted">У цій сесії ще немає дій.</p>
+      <ol id="recent-list" class="recent-list"></ol>
+    </section>
+  </main>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite" aria-relevant="additions text"></div>
+
+  <script type="module" src="./nav.js"></script>
+  <script type="module">
+    import { call, getSession, displayActionName } from './api.js';
+    import { applyCounts } from './nav.js';
+    import { parseCartridgeId, QrCamera, readScannerPreferences, writeScannerPreferences } from './scanner.js';
+
+    const session = getSession();
+    if (!session) window.location.replace('login.html');
+
+    const input = document.querySelector('#cartridge-input');
+    const scanButton = document.querySelector('#scan-button');
+    const cameraButton = document.querySelector('#camera-button');
+    const closeCameraButton = document.querySelector('#close-camera');
+    const cameraPanel = document.querySelector('#camera-panel');
+    const inputHint = document.querySelector('#input-hint');
+    const workPanel = document.querySelector('#work-panel');
+    const workOptions = document.querySelector('#work-options');
+    const confirmWorkButton = document.querySelector('#confirm-work');
+    const toastStack = document.querySelector('#toast-stack');
+    const modeButtons = [...document.querySelectorAll('.scan-mode-button')];
+    const inputSourceRadios = [...document.querySelectorAll('input[name="input-source"]')];
+    const scanPreferencesKey = 'cartridgeScanPreferences';
+    const recentList = document.querySelector('#recent-list');
+    const recentEmpty = document.querySelector('#recent-empty');
+    const recentActions = [];
+    let pendingWork = null;
+    let cameraScanner = null;
+    let cameraBusy = false;
+    let cameraPaused = false;
+    let firstCameraRecognitionLogged = false;
+    let cameraRecognitionAt = 0;
+    let messageToast = null;
+    let busy = false;
+    let mode = 'auto';
+
+    function inputSource() {
+      return inputSourceRadios.find(radio => radio.checked)?.value || 'usb';
+    }
+
+    function saveScanPreferences() {
+      writeScannerPreferences(scanPreferencesKey, { mode, inputSource: inputSource() });
+    }
+
+    function restoreScanPreferences() {
+      const saved = readScannerPreferences(scanPreferencesKey);
+      const legacyMode = saved.mode ?? saved.stage ?? saved.scanMode;
+      const oldModes = {
+        a: 'auto', stagea: 'auto', 'stage-a': 'auto', auto: 'auto',
+        b: 'B', stageb: 'B', 'stage-b': 'B', refill: 'B', 'відправка': 'B',
+        c: 'C', stagec: 'C', 'stage-c': 'C', 'повернення': 'C',
+        d: 'D', staged: 'D', 'stage-d': 'D', issue: 'D', 'видача': 'D',
+        'етап б': 'B', 'етап в': 'C', 'етап г': 'D'
+      };
+      const savedMode = oldModes[String(legacyMode || '').trim().toLocaleLowerCase('uk-UA')] || legacyMode;
+      if (['auto', 'B', 'C', 'D'].includes(savedMode)) mode = savedMode;
+      if (['usb', 'camera', 'manual'].includes(saved.inputSource)) {
+        const selected = inputSourceRadios.find(radio => radio.value === saved.inputSource);
+        if (selected) selected.checked = true;
+      }
+    }
+
+    restoreScanPreferences();
+    saveScanPreferences();
+
+    function updateModeButtons() {
+      modeButtons.forEach(button => {
+        const selected = button.dataset.mode === mode;
+        button.setAttribute('aria-pressed', String(selected));
+        button.classList.toggle('is-active', selected);
+      });
+    }
+    updateModeButtons();
+
+    function updateInputHint() {
+      if (inputSource() === 'usb') inputHint.textContent = 'USB-сканер: відскануйте етикетку. Enter запускає дію.';
+      else if (inputSource() === 'manual') inputHint.textContent = 'Введіть або вставте ID, потім натисніть «Обробити ID» чи Enter.';
+      else inputHint.textContent = cameraScanner ? 'Камера готова до наступного QR-коду.' : 'Натисніть «Сканувати камерою», щоб увімкнути камеру.';
+    }
+    updateInputHint();
+
+    function focusInput() {
+      if (!workPanel.classList.contains('hidden')) return;
+      if (inputSource() === 'camera') {
+        window.setTimeout(() => {
+          if (cameraScanner) cameraPanel.focus({ preventScroll: true });
+          else cameraButton.focus({ preventScroll: true });
+        }, 80);
+        return;
+      }
+      window.setTimeout(() => input.focus({ preventScroll: true }), 80);
+    }
+
+    function updateToastSpace() {
+      const height = toastStack.getBoundingClientRect().height;
+      document.documentElement.style.setProperty('--toast-stack-height', `${Math.ceil(height)}px`);
+      document.body.classList.toggle('scan-has-toasts', height > 0);
+    }
+
+    function removeToast(toast) {
+      if (!toast) return;
+      clearTimeout(toast.toastTimer);
+      toast.remove();
+      if (messageToast === toast) messageToast = null;
+      updateToastSpace();
+    }
+
+    function addToast(className = 'toast-info') {
+      const toast = document.createElement('article');
+      toast.className = `scan-toast ${className}`;
+      toast.addEventListener('mouseenter', () => clearTimeout(toast.toastTimer));
+      toast.addEventListener('mouseleave', () => scheduleToastRemoval(toast));
+      const close = document.createElement('button');
+      close.className = 'toast-close';
+      close.type = 'button';
+      close.setAttribute('aria-label', 'Закрити повідомлення');
+      close.textContent = '×';
+      close.addEventListener('click', () => removeToast(toast));
+      toast.append(close);
+      toastStack.prepend(toast);
+      while (toastStack.children.length > 3) removeToast(toastStack.lastElementChild);
+      requestAnimationFrame(updateToastSpace);
+      scheduleToastRemoval(toast);
+      return toast;
+    }
+
+    function scheduleToastRemoval(toast) {
+      clearTimeout(toast.toastTimer);
+      toast.toastTimer = window.setTimeout(() => removeToast(toast), 9000);
+    }
+
+    function showMessage(text, type = '') {
+      if (messageToast) removeToast(messageToast);
+      const style = type === 'error' ? 'toast-error' : type === 'warning' ? 'toast-warning' : type === 'success' ? 'toast-success' : 'toast-info';
+      messageToast = addToast(style);
+      const copy = document.createElement('p');
+      copy.className = 'toast-copy';
+      copy.textContent = text;
+      messageToast.append(copy);
+    }
+
+    function scanErrorText(error) {
+      if (error && error.code === 'wrongStage') {
+        return `Поточний статус: ${error.currentStatus || 'невідомий'}. Перевірте режим сканування.`;
+      }
+      if (error && /немає етапу сканування/i.test(error.message || '')) {
+        return 'Сканування не підтримується для поточного статусу.';
+      }
+      return error && error.message ? error.message : 'Не вдалося виконати дію.';
+    }
+
+    function clearMessage() {
+      removeToast(messageToast);
+    }
+
+    function addRecent(text, status, id) {
+      recentActions.unshift({ at: new Date(), text, status, id });
+      recentActions.length = Math.min(recentActions.length, 10);
+      recentList.replaceChildren(...recentActions.map(item => {
+        const li = document.createElement('li');
+        const time = document.createElement('time');
+        time.dateTime = item.at.toISOString();
+        time.textContent = item.at.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        const detail = document.createElement('span');
+        detail.textContent = `${item.text} · ${item.id} · ${item.status}`;
+        li.append(time, detail);
+        return li;
+      }));
+      recentEmpty.classList.toggle('hidden', recentActions.length > 0);
+    }
+
+    function showDuplicate(comment) {
+      const toast = addToast('toast-duplicate');
+      const notice = document.createElement('strong');
+      notice.textContent = 'Щойно оброблено';
+      toast.append(notice);
+      const owner = ownerLine(comment);
+      if (owner) toast.append(owner);
+    }
+
+    function showSuccess(result, cartridge = {}) {
+      cartridge = cartridge || {};
+      const stage = result.stage;
+      toastStack.querySelectorAll('.toast-undo').forEach(button => {
+        if (button.dataset.id === result.id) button.remove();
+      });
+      const toast = addToast(`toast-stage-${String(stage).toLowerCase()}`);
+      toast.dataset.id = result.id;
+      const title = document.createElement('strong');
+      title.className = 'toast-title';
+      title.textContent = displayActionName(result.stageName || stage) || 'Дію виконано';
+      const detail = document.createElement('p');
+      detail.className = 'toast-copy';
+      detail.textContent = [result.id, cartridge.department || result.department].filter(Boolean).join(' · ');
+      const status = document.createElement('p');
+      status.className = 'toast-copy';
+      status.textContent = `Новий статус: ${result.statusAfter}`;
+      const next = document.createElement('p');
+      next.className = 'toast-copy';
+      next.textContent = `Далі: ${displayActionName(result.nextStage) || '—'}`;
+      const who = document.createElement('p');
+      who.className = 'toast-copy toast-secondary';
+      who.textContent = `Виконав: ${result.user || session.name}`;
+      const owner = ownerLine(result.comment !== undefined ? result.comment : cartridge.comment);
+      toast.append(title, detail, status, next, who);
+      if (owner) toast.append(owner);
+      const undo = document.createElement('button');
+      undo.className = 'toast-undo';
+      undo.type = 'button';
+      undo.dataset.id = result.id;
+      undo.textContent = 'Скасувати';
+      undo.addEventListener('click', async () => {
+        undo.disabled = true;
+        try {
+          const response = await call('undoLast', { id: result.id });
+          applyCounts(response.counts);
+          undo.remove();
+          showUndoSuccess(response);
+          clearMessage();
+        } catch (error) {
+          showMessage(error.message, 'error');
+          undo.disabled = false;
+        } finally {
+          focusInput();
+        }
+      });
+      toast.append(undo);
+      addRecent(displayActionName(result.stageName || stage) || 'Дію виконано', result.statusAfter, result.id);
+    }
+
+    function showUndoSuccess(result) {
+      toastStack.querySelectorAll('.scan-toast').forEach(toast => {
+        if (toast.dataset.id === result.id) toast.querySelector('.toast-undo')?.remove();
+      });
+      const toast = addToast('toast-warning');
+      const title = document.createElement('strong');
+      title.className = 'toast-title';
+      title.textContent = displayActionName('Скасування');
+      const status = document.createElement('p');
+      status.className = 'toast-copy';
+      status.textContent = `Попередній статус: ${result.statusAfter}`;
+      const who = document.createElement('p');
+      who.className = 'toast-copy toast-secondary';
+      who.textContent = `Скасував: ${result.user || session.name}`;
+      toast.append(title, status, who);
+      addRecent('Скасування', result.statusAfter, result.id);
+    }
+
+    function ownerLine(comment) {
+      const value = String(comment || '').trim();
+      if (!value) return null;
+      const line = document.createElement('p');
+      line.className = 'comment-owner';
+      line.textContent = `Чий: ${value}`;
+      return line;
+    }
+
+    function clearWorkChoice() {
+      workPanel.classList.add('hidden');
+      workOptions.replaceChildren();
+      document.querySelector('#work-owner').textContent = '';
+      document.querySelector('#work-owner').classList.add('hidden');
+      pendingWork = null;
+    }
+
+    function renderWorkChoice(id, prices, cartridge, scanComment, fromCamera = false, expectStage = '') {
+      pendingWork = { id, prices, cartridge, fromCamera, expectStage };
+      workOptions.replaceChildren();
+      const owner = document.querySelector('#work-owner');
+      const comment = String(scanComment !== undefined ? scanComment : cartridge.comment || '').trim();
+      owner.textContent = comment ? `Чий: ${comment}` : '';
+      owner.classList.toggle('hidden', !comment);
+      const types = ['Заправка', 'Обслуговування', 'Заправка+Обслуговування'];
+      const available = types.filter(type => prices[type] !== '' && prices[type] !== null && prices[type] !== undefined);
+      if (!available.length) {
+        showMessage('У прайсі немає ціни для цього найменування.', 'error');
+        clearWorkChoice();
+        return;
+      }
+      const defaultType = available.includes('Заправка') ? 'Заправка' : available[0];
+      available.forEach((type, index) => {
+        const label = document.createElement('label');
+        label.className = 'type-option';
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'work-type';
+        radio.value = type;
+        radio.checked = type === defaultType;
+        const face = document.createElement('span');
+        const name = document.createElement('strong');
+        name.textContent = type;
+        const price = document.createElement('span');
+        price.textContent = new Intl.NumberFormat('uk-UA', { style: 'currency', currency: 'UAH' }).format(Number(prices[type]));
+        face.append(name, price);
+        label.append(radio, face);
+        workOptions.append(label);
+      });
+      workPanel.classList.remove('hidden');
+      showMessage(`Підтвердіть тип роботи для ${cartridge.name}.`);
+      focusInput();
+      workOptions.querySelector('input:checked')?.focus({ preventScroll: true });
+    }
+
+    async function performScan(id, cartridge, workType, fromCamera = false, expectStage = '') {
+      let response;
+      try {
+        response = await call('scan', { id, ...(workType ? { workType } : {}), ...(expectStage ? { expectStage } : {}) });
+      } finally {
+        if (fromCamera && cameraRecognitionAt) {
+          console.info('[скан] Від розпізнавання до відповіді scan:', `${Math.round(performance.now() - cameraRecognitionAt)} мс`);
+          cameraRecognitionAt = 0;
+        }
+      }
+      if (response.needWorkType) {
+        const details = cartridge || { name: response.name, department: response.department, comment: response.comment };
+        renderWorkChoice(id, response.prices || {}, details, response.comment, fromCamera, expectStage);
+        return;
+      }
+      clearWorkChoice();
+      if (response.duplicate) {
+        showDuplicate(response.comment !== undefined ? response.comment : cartridge && cartridge.comment);
+        clearMessage();
+        input.value = '';
+        focusInput();
+        return;
+      }
+      applyCounts(response.counts);
+      showSuccess(response, cartridge);
+      clearMessage();
+      input.value = '';
+      focusInput();
+    }
+
+    async function processScan(rawValue, workType, fromCamera = false, fixedExpectStage = '') {
+      if (!session || busy) return;
+      const id = parseCartridgeId(rawValue);
+      if (!id) {
+        showMessage('Не вдалося знайти ID формату 000123 у введеному значенні.', 'error');
+        focusInput();
+        return;
+      }
+      busy = true;
+      scanButton.disabled = true;
+      cameraButton.disabled = true;
+      if (!fromCamera) clearMessage();
+      try {
+        const expectedStage = fixedExpectStage || ({ B: 'Б', C: 'В', D: 'Г' })[mode] || '';
+        await performScan(id, null, workType, fromCamera, expectedStage);
+      } catch (error) {
+        showMessage(scanErrorText(error), 'error');
+        input.value = '';
+        focusInput();
+      } finally {
+        busy = false;
+        scanButton.disabled = false;
+        cameraButton.disabled = Boolean(cameraScanner);
+        if (cameraScanner && cameraPaused && workPanel.classList.contains('hidden')) {
+          try { cameraScanner.resume(); cameraPaused = false; cameraBusy = false; }
+          catch (_) { showMessage('Сканер камери не вдалося відновити. Закрийте й відкрийте камеру знову.', 'warning'); }
+        }
+      }
+    }
+
+    async function stopCamera() {
+      if (cameraScanner) {
+        try { await cameraScanner.stop(); } catch (_) { /* Camera may already be stopped. */ }
+        try { await cameraScanner.clear(); } catch (_) { /* Reader may already be cleared. */ }
+      }
+      cameraScanner = null;
+      cameraBusy = false;
+      cameraPaused = false;
+      cameraRecognitionAt = 0;
+      cameraPanel.classList.add('hidden');
+      cameraButton.disabled = false;
+      updateInputHint();
+      focusInput();
+    }
+
+    function cameraFeedback() {
+      if (navigator.vibrate) {
+        try { navigator.vibrate(45); return; } catch (_) { /* Fall back to a brief tone. */ }
+      }
+      try {
+        const AudioContextType = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextType) return;
+        const context = new AudioContextType();
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        oscillator.frequency.value = 880;
+        gain.gain.value = 0.045;
+        oscillator.connect(gain); gain.connect(context.destination);
+        context.resume().then(() => { oscillator.start(); oscillator.stop(context.currentTime + 0.055); }).catch(() => context.close());
+        oscillator.onended = () => context.close();
+      } catch (_) { /* Haptics and sound are optional device feedback. */ }
+    }
+
+    async function startCamera() {
+      if (cameraScanner) return;
+      if (!window.Html5Qrcode) {
+        showMessage('Не вдалося завантажити сканер камери. Перевірте підключення до інтернету.', 'error');
+        return;
+      }
+      cameraPanel.classList.remove('hidden');
+      cameraButton.disabled = true;
+      const cameraRadio = inputSourceRadios.find(radio => radio.value === 'camera');
+      if (cameraRadio) cameraRadio.checked = true;
+      saveScanPreferences();
+      updateInputHint();
+      try {
+        firstCameraRecognitionLogged = false;
+        cameraScanner = new QrCamera('reader', {
+          onDecoded: async ({ decodedText, id, recognizedAt, startupMs }) => {
+            if (cameraBusy) return;
+            if (!id) { showMessage('QR не містить ID картриджа.', 'warning'); return; }
+            cameraBusy = true;
+            cameraPaused = true;
+            if (!firstCameraRecognitionLogged) {
+              console.info('[камера] Старт камери → перше розпізнавання:', `${startupMs} мс`);
+              firstCameraRecognitionLogged = true;
+            }
+            cameraRecognitionAt = recognizedAt;
+            input.value = id;
+            showMessage(`Розпізнано ${id}, обробка...`, 'success');
+            cameraFeedback();
+            await processScan(decodedText, undefined, true);
+          },
+          onDecodeError: () => {}
+        });
+        updateInputHint();
+        await cameraScanner.start();
+      } catch (error) {
+        await stopCamera();
+        showMessage('Не вдалося відкрити камеру. Дозвольте доступ до камери або введіть ID вручну.', 'error');
+      }
+    }
+
+    scanButton.addEventListener('click', () => processScan(input.value));
+    modeButtons.forEach(button => button.addEventListener('click', () => {
+      mode = button.dataset.mode;
+      updateModeButtons();
+      saveScanPreferences();
+      focusInput();
+    }));
+    inputSourceRadios.forEach(radio => radio.addEventListener('change', () => {
+      if (!radio.checked) return;
+      saveScanPreferences();
+      updateInputHint();
+      if (radio.value === 'camera') startCamera();
+      else if (cameraScanner) stopCamera();
+      else focusInput();
+    }));
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        processScan(input.value);
+      }
+    });
+    cameraButton.addEventListener('click', () => {
+      const cameraRadio = inputSourceRadios.find(radio => radio.value === 'camera');
+      if (cameraRadio) cameraRadio.checked = true;
+      saveScanPreferences();
+      startCamera();
+    });
+    closeCameraButton.addEventListener('click', stopCamera);
+
+    confirmWorkButton.addEventListener('click', () => {
+      if (!pendingWork) return;
+      const selected = workOptions.querySelector('input[name="work-type"]:checked');
+      if (!selected) {
+        showMessage('Оберіть тип роботи.', 'error');
+        return;
+      }
+      const pending = pendingWork;
+      clearWorkChoice();
+      processScan(pending.id, selected.value, pending.fromCamera, pending.expectStage);
+    });
+
+    const queryId = new URLSearchParams(window.location.search).get('c');
+    if (queryId) {
+      input.value = queryId;
+      processScan(queryId);
+    } else {
+      focusInput();
+    }
+  </script>
+</body>
+</html>

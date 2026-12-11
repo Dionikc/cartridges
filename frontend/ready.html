@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1017">
+  <title>На видачу — Облік картриджів</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div data-site-nav></div>
+  <main class="page page-wide ready-page">
+    <section class="dashboard-heading">
+      <p class="eyebrow">Видача</p>
+      <h1>На видачу</h1>
+      <p class="muted">Картриджі, що повернулися із заправки й очікують на відділення.</p>
+    </section>
+
+    <section class="card ready-controls">
+      <div class="ready-filters">
+        <div><label for="ready-search">Пошук</label><input id="ready-search" type="search" placeholder="ID, найменування, відділення або чий картридж"></div>
+        <div><label for="ready-department">Відділення</label><select id="ready-department"><option value="">Усі відділення</option></select></div>
+        <div><label for="ready-sort">Сортування</label><select id="ready-sort"><option value="oldest">Найдовше на складі</option><option value="newest">Найновіше повернення</option></select></div>
+      </div>
+      <div class="ready-bulk-row">
+        <label class="check-row"><input id="select-all-ready" type="checkbox"><span>Вибрати всі за поточним фільтром</span></label>
+        <span id="ready-count" class="muted">Завантаження…</span>
+      </div>
+      <label for="issue-note">Кому видано / примітка (необов’язково)</label>
+      <input id="issue-note" maxlength="200" placeholder="Наприклад: передано завідувачу відділення">
+      <button id="issue-selected" type="button" disabled>Видати вибрані (0)</button>
+      <p id="ready-message" class="message hidden" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card cards-table-wrap">
+      <div class="table-scroll">
+        <table class="data-table ready-table">
+          <thead><tr><th><span class="sr-only">Вибрати</span></th><th>ID</th><th>Найменування</th><th>Відділення</th><th>Коментар</th><th>Дата повернення</th><th>Днів на складі</th><th>Дія</th></tr></thead>
+          <tbody id="ready-rows"></tbody>
+        </table>
+      </div>
+      <p id="ready-empty" class="muted hidden">Картриджів до видачі за цими умовами немає.</p>
+    </section>
+  </main>
+  <div id="ready-toasts" class="toast-stack ready-toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="./nav.js"></script>
+  <script type="module">
+    import { call, getSession, displayActionName } from './api.js';
+    import { applyCounts } from './nav.js';
+
+    if (!getSession()) location.replace('login.html');
+
+    const $ = selector => document.querySelector(selector);
+    const toastHost = $('#ready-toasts');
+    let busy = false;
+    let items = [];
+    let filtered = [];
+    let selected = new Set();
+
+    function setMessage(text, kind = '') {
+      const node = $('#ready-message');
+      node.textContent = text;
+      node.className = `message ${kind}`;
+    }
+
+    function clearMessage() {
+      const node = $('#ready-message');
+      node.textContent = '';
+      node.className = 'message hidden';
+    }
+
+    function getDate(value) {
+      if (!value) return null;
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+
+    function daysOnShelf(item) {
+      const returnedAt = getDate(item.returnedAt);
+      return returnedAt ? Math.max(0, Math.floor((Date.now() - returnedAt.getTime()) / 86400000)) : null;
+    }
+
+    function formatDate(value) {
+      const date = getDate(value);
+      return date ? date.toLocaleDateString('uk-UA') : '—';
+    }
+
+    function addToast(text, kind = 'toast-success', undo) {
+      const toast = document.createElement('article');
+      toast.className = `scan-toast ${kind}`;
+      const title = document.createElement('strong');
+      title.className = 'toast-title';
+      title.textContent = text;
+      toast.append(title);
+
+      if (undo) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'toast-undo';
+        button.textContent = 'Скасувати';
+        button.addEventListener('click', async () => {
+          button.disabled = true;
+          try {
+            const result = await call('undoLast', { id: undo });
+            applyCounts(result.counts);
+            await refreshList();
+            addToast(`Скасування · ${undo}`, 'toast-warning');
+          } catch (error) {
+            setMessage(error.message, 'error');
+            button.disabled = false;
+          }
+        });
+        toast.append(button);
+      }
+
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'toast-close';
+      close.textContent = '×';
+      close.setAttribute('aria-label', 'Закрити');
+      close.addEventListener('click', () => toast.remove());
+      toast.append(close);
+      toastHost.prepend(toast);
+      while (toastHost.children.length > 3) toastHost.lastElementChild.remove();
+      setTimeout(() => toast.remove(), 9000);
+    }
+
+    function currentFilter() {
+      const query = $('#ready-search').value.trim().toLocaleLowerCase('uk-UA');
+      const department = $('#ready-department').value;
+      filtered = items.filter(item => item.status === 'заправлений на складі'
+        && (!department || item.department === department)
+        && (!query || [item.id, item.name, item.department, item.comment]
+          .some(value => String(value || '').toLocaleLowerCase('uk-UA').includes(query))));
+      filtered.sort((a, b) => {
+        const difference = (getDate(a.returnedAt)?.getTime() || 0) - (getDate(b.returnedAt)?.getTime() || 0);
+        return $('#ready-sort').value === 'oldest' ? difference : -difference;
+      });
+      render();
+    }
+
+    function updateSelection() {
+      const visibleIds = filtered.map(item => item.id);
+      const allSelected = visibleIds.length > 0 && visibleIds.every(id => selected.has(id));
+      const someSelected = visibleIds.some(id => selected.has(id));
+      $('#select-all-ready').checked = allSelected;
+      $('#select-all-ready').indeterminate = someSelected && !allSelected;
+      $('#issue-selected').textContent = `Видати вибрані (${selected.size})`;
+      $('#issue-selected').disabled = selected.size === 0 || busy;
+    }
+
+    function render() {
+      const body = $('#ready-rows');
+      body.replaceChildren(...filtered.map(item => {
+        const row = document.createElement('tr');
+        const checkCell = document.createElement('td');
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.checked = selected.has(item.id);
+        check.setAttribute('aria-label', `Вибрати ${item.id}`);
+        check.addEventListener('change', () => {
+          if (check.checked) selected.add(item.id);
+          else selected.delete(item.id);
+          updateSelection();
+        });
+        checkCell.append(check);
+        row.append(checkCell);
+
+        const values = [item.id, item.name, item.department, item.comment || '—', formatDate(item.returnedAt),
+          daysOnShelf(item) === null ? '—' : `${daysOnShelf(item)} дн.`];
+        const labels = ['ID', 'Найменування', 'Відділення', 'Коментар', 'Дата повернення', 'Днів на складі'];
+        values.forEach((value, index) => {
+          const cell = document.createElement('td');
+          cell.textContent = value;
+          cell.dataset.label = labels[index];
+          if (index === 3 && item.comment) cell.title = item.comment;
+          row.append(cell);
+        });
+
+        const actionCell = document.createElement('td');
+        actionCell.dataset.label = 'Дія';
+        const issueButton = document.createElement('button');
+        issueButton.type = 'button';
+        issueButton.textContent = 'Видати';
+        issueButton.addEventListener('click', () => issueOne(item.id));
+        actionCell.append(issueButton);
+        row.append(actionCell);
+        return row;
+      }));
+      $('#ready-count').textContent = `Знайдено: ${filtered.length} · Вибрано: ${selected.size}`;
+      $('#ready-empty').classList.toggle('hidden', filtered.length > 0);
+      updateSelection();
+    }
+
+    function refreshDepartments() {
+      const previous = $('#ready-department').value;
+      const departments = [...new Set(items.map(item => item.department).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'uk'));
+      $('#ready-department').replaceChildren(new Option('Усі відділення', ''), ...departments.map(name => new Option(name, name)));
+      if (departments.includes(previous)) $('#ready-department').value = previous;
+    }
+
+    async function refreshList() {
+      const result = await call('listCartridges');
+      items = result.cartridges || [];
+      selected = new Set([...selected].filter(id => items.some(item => item.id === id && item.status === 'заправлений на складі')));
+      try { localStorage.setItem('cartridgeCardsCacheV1', JSON.stringify(items)); } catch (_) { /* Cache is optional. */ }
+      refreshDepartments();
+      currentFilter();
+    }
+
+    async function issueOne(id) {
+      if (busy) return;
+      busy = true;
+      updateSelection();
+      try {
+        const result = await call('scan', { id, expectStage: 'Г' });
+        if (result.duplicate) {
+          items = items.filter(item => item.id !== id);
+          selected.delete(id);
+          currentFilter();
+          addToast('Щойно оброблено', 'toast-duplicate');
+          return;
+        }
+        applyCounts(result.counts);
+        items = items.filter(item => item.id !== id);
+        selected.delete(id);
+        currentFilter();
+        addToast(`${displayActionName(result.stageName || 'Видача')} ${id}`, 'toast-stage-d', id);
+        clearMessage();
+      } catch (error) {
+        const message = error.code === 'wrongStage' ? `Не видано: ${error.currentStatus || error.message}` : error.message;
+        setMessage(message, 'warning');
+        addToast(message, 'toast-warning');
+      } finally {
+        busy = false;
+        updateSelection();
+      }
+    }
+
+    async function issueSelected() {
+      const ids = filtered.map(item => item.id).filter(id => selected.has(id));
+      if (!ids.length) return;
+      const byDepartment = {};
+      filtered.filter(item => selected.has(item.id)).forEach(item => {
+        byDepartment[item.department] = (byDepartment[item.department] || 0) + 1;
+      });
+      const note = $('#issue-note').value.trim();
+      const departmentSummary = Object.entries(byDepartment).map(([name, count]) => `${name}: ${count}`).join(', ');
+      if (!confirm(`Видати ${ids.length} картридж(ів)?\n${departmentSummary}${note ? `\nКому видано: ${note}` : ''}`)) return;
+
+      busy = true;
+      updateSelection();
+      try {
+        const result = await call('issueMany', { ids, note });
+        applyCounts(result.counts);
+        const completed = (result.results || []).filter(item => item.ok).map(item => item.id);
+        const errors = (result.results || []).filter(item => !item.ok);
+        completed.forEach(id => selected.delete(id));
+        items = items.filter(item => !completed.includes(item.id));
+        currentFilter();
+
+        const message = document.createElement('strong');
+        message.className = 'toast-title';
+        message.textContent = `Видано ${completed.length} з ${ids.length}.`;
+        const toast = document.createElement('article');
+        toast.className = 'scan-toast toast-stage-d';
+        toast.append(message);
+        if (errors.length) {
+          const errorList = document.createElement('p');
+          errorList.className = 'toast-copy';
+          errorList.textContent = errors.map(item => `${item.id}: ${item.error}`).join('; ');
+          toast.append(errorList);
+        }
+        if (completed.length) {
+          const undo = document.createElement('button');
+          undo.type = 'button';
+          undo.className = 'toast-undo';
+          undo.textContent = 'Скасувати цю видачу';
+          undo.addEventListener('click', async () => {
+            undo.disabled = true;
+            try {
+              const response = await call('undoMany', { ids: completed });
+              applyCounts(response.counts);
+              await refreshList();
+              addToast('Скасування · Масова видача', 'toast-warning');
+            } catch (error) {
+              setMessage(error.message, 'error');
+              undo.disabled = false;
+            }
+          });
+          toast.append(undo);
+        }
+        toastHost.prepend(toast);
+        while (toastHost.children.length > 3) toastHost.lastElementChild.remove();
+        setTimeout(() => toast.remove(), 12000);
+      } catch (error) {
+        setMessage(error.message, 'error');
+      } finally {
+        busy = false;
+        updateSelection();
+      }
+    }
+
+    $('#ready-search').addEventListener('input', () => { selected.clear(); currentFilter(); });
+    $('#ready-department').addEventListener('change', () => { selected.clear(); currentFilter(); });
+    $('#ready-sort').addEventListener('change', currentFilter);
+    $('#select-all-ready').addEventListener('change', () => {
+      filtered.forEach(item => $('#select-all-ready').checked ? selected.add(item.id) : selected.delete(item.id));
+      render();
+    });
+    $('#issue-selected').addEventListener('click', issueSelected);
+
+    async function load() {
+      try {
+        const cached = JSON.parse(localStorage.getItem('cartridgeCardsCacheV1') || 'null');
+        if (Array.isArray(cached)) {
+          items = cached;
+          refreshDepartments();
+          currentFilter();
+        }
+      } catch (_) { /* Cache is optional. */ }
+      try { await refreshList(); }
+      catch (error) { if (!items.length) setMessage(error.message, 'error'); }
+    }
+
+    load();
+  </script>
+<script type="module" src="./table.js"></script></body>
+</html>

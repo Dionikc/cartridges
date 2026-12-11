@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1017">
+  <title>Зареєстровані — Облік картриджів</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div data-site-nav></div>
+  <main class="page page-wide cards-page">
+    <section class="dashboard-heading">
+      <p class="eyebrow" id="view-eyebrow">Облік</p>
+      <h1 id="page-title">Зареєстровані</h1>
+      <p class="muted">Пошук, фільтри, історія та ручне редагування карток.</p>
+    </section>
+
+    <section class="card cards-controls" aria-label="Пошук і фільтри">
+      <div id="registry-chips" class="status-chips hidden" aria-label="Фільтр статусу"></div>
+      <label class="cards-search-label" for="cards-search">Пошук за ID, найменуванням, відділенням або власником</label>
+      <input id="cards-search" type="search" placeholder="Наприклад: 000123 або кабінет 12" autocomplete="off">
+      <div class="cards-filter-grid">
+        <div id="status-filter-wrap"><label for="status-filter">Статус</label><select id="status-filter"><option value="">Усі</option></select></div>
+        <div><label for="department-filter">Відділення</label><select id="department-filter"><option value="">Усі відділення</option></select></div>
+      </div>
+      <p id="cards-count" class="muted" aria-live="polite">Завантаження карток…</p>
+      <p id="cards-message" class="message hidden" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card cards-table-wrap" aria-label="Картки картриджів">
+      <table class="data-table cards-table">
+        <thead><tr>
+          <th>ID</th><th>Найменування</th><th>Відділення</th><th>Чий картридж</th><th>Статус</th>
+          <th id="cycle-column-heading">Оновлено</th><th id="refill-count-heading" class="hidden">Заправок</th>
+        </tr></thead>
+        <tbody id="cards-body"></tbody>
+      </table>
+      <p id="cards-empty" class="muted hidden">За цими умовами карток не знайдено.</p>
+      <button id="show-more" type="button" class="secondary hidden">Показати ще</button>
+    </section>
+  </main>
+
+  <dialog id="card-dialog" class="card-dialog">
+    <div class="card-dialog-header">
+      <div><p class="eyebrow">Картка картриджа</p><h2 id="dialog-title"></h2></div>
+      <button id="close-dialog" type="button" class="secondary" aria-label="Закрити">✕</button>
+    </div>
+    <div id="detail-message" class="message hidden" role="status" aria-live="polite"></div>
+    <section class="detail-grid" id="detail-fields"></section>
+    <section class="detail-section">
+      <h3>Останній цикл</h3><div id="cycle-fields" class="detail-grid"></div>
+      <h3>Усі цикли</h3><div id="all-cycles" class="cycles-list"></div>
+    </section>
+    <section class="detail-section">
+      <h3>Історія</h3><ol id="history-list" class="history-list"></ol>
+    </section>
+    <section class="detail-section edit-section">
+      <h3>Ручне редагування</h3>
+      <p class="message warning">Ручна зміна запишеться в журнал.</p>
+      <form id="edit-form" class="edit-form">
+        <label for="edit-status">Статус</label>
+        <select id="edit-status" required></select>
+        <label for="edit-comment">Коментар (чий картридж)</label>
+        <input id="edit-comment" type="text" maxlength="100">
+        <label for="edit-work-type">Тип роботи останнього циклу</label>
+        <select id="edit-work-type">
+          <option value="">Не змінювати</option>
+          <option>Заправка</option><option>Обслуговування</option><option>Заправка+Обслуговування</option>
+        </select>
+        <label for="edit-reason">Причина</label>
+        <textarea id="edit-reason" rows="2" required placeholder="Чому потрібна ручна зміна?"></textarea>
+        <button id="save-edit" type="submit" disabled>Зберегти зміни</button>
+      </form>
+    </section>
+    <div class="card-dialog-actions">
+      <button id="undo-button" type="button" class="secondary">Скасувати останню дію</button>
+      <button id="reprint-button" type="button">Друкувати наклейку</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="./nav.js"></script>
+  <script type="module">
+    import { call, getSession, displayActionName } from './api.js';
+    import { normalizeId } from './scanner.js';
+
+    const STATUSES = ['на складі', 'на заправці', 'заправлений на складі', 'виданий'];
+    const FILTER_STATUSES = ['на заправці', 'заправлений на складі', 'виданий'];
+    const CACHE_KEY = 'cartridgeCardsCacheV1';
+    const PAGE_SIZE = 100;
+    const params = new URLSearchParams(location.search);
+    const requestedView = params.get('view');
+    const view = ['registry', 'work'].includes(requestedView) ? requestedView : 'registry';
+    const defaultStatus = view === 'work' ? 'на заправці' : '';
+    const titles = { registry: ['Зареєстровані', 'Реєстр усіх картриджів'], work: ['Реєстр картриджів', 'На заправці'] };
+    let cartridges = [];
+    let filtered = [];
+    let visibleCount = PAGE_SIZE;
+    let selected = null;
+    let detail = null;
+
+    const searchInput = document.querySelector('#cards-search');
+    const statusFilter = document.querySelector('#status-filter');
+    const departmentFilter = document.querySelector('#department-filter');
+    const cardsBody = document.querySelector('#cards-body');
+    const count = document.querySelector('#cards-count');
+    const message = document.querySelector('#cards-message');
+    const empty = document.querySelector('#cards-empty');
+    const showMore = document.querySelector('#show-more');
+    const dialog = document.querySelector('#card-dialog');
+    const detailMessage = document.querySelector('#detail-message');
+    const editReason = document.querySelector('#edit-reason');
+    const saveEdit = document.querySelector('#save-edit');
+    const registryChips = document.querySelector('#registry-chips');
+
+    document.querySelector('#page-title').textContent = titles[view][0];
+    document.querySelector('#view-eyebrow').textContent = titles[view][1];
+    document.title = `${titles[view][0]} — Облік картриджів`;
+    document.querySelector('#status-filter-wrap').classList.toggle('hidden', view === 'registry');
+    registryChips.classList.toggle('hidden', view !== 'registry');
+    document.querySelector('#refill-count-heading').classList.toggle('hidden', view !== 'registry');
+    FILTER_STATUSES.forEach(status => statusFilter.add(new Option(status, status)));
+    const requestedStatus = params.get('status');
+    if (requestedStatus && FILTER_STATUSES.includes(requestedStatus)) statusFilter.value = requestedStatus;
+    else if (defaultStatus) statusFilter.value = defaultStatus;
+    searchInput.value = params.get('search') || params.get('id') || '';
+    STATUSES.forEach(status => document.querySelector('#edit-status').add(new Option(status, status)));
+    const initialStatus = params.get('status');
+    if (FILTER_STATUSES.includes(initialStatus)) statusFilter.value = initialStatus;
+    function selectedMode() {
+      return statusFilter.value === 'на заправці' ? 'work' : statusFilter.value === 'заправлений на складі' ? 'ready' : 'all';
+    }
+    function updateCycleColumnHeading() {
+      const mode = selectedMode();
+      document.querySelector('#cycle-column-heading').textContent = mode === 'work' ? 'Днів на заправці' : mode === 'ready' ? 'Дата повернення' : 'Оновлено';
+    }
+    updateCycleColumnHeading();
+
+    function showMessage(text, kind = '') {
+      message.textContent = text;
+      message.className = `message${kind ? ` ${kind}` : ''}`;
+    }
+    function clearMessage() { message.textContent = ''; message.className = 'message hidden'; }
+    function showDetailMessage(text, kind = '') {
+      detailMessage.textContent = text;
+      detailMessage.className = `message${kind ? ` ${kind}` : ''}`;
+    }
+    function clearDetailMessage() { detailMessage.textContent = ''; detailMessage.className = 'message hidden'; }
+    function dateValue(value) {
+      if (!value) return null;
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+    function formatDate(value) {
+      const date = dateValue(value);
+      return date ? new Intl.DateTimeFormat('uk-UA', { dateStyle: 'short', timeStyle: 'short' }).format(date) : '—';
+    }
+    function daysInWork(item) {
+      const sent = dateValue(item.sentAt);
+      if (!sent) return null;
+      const today = new Date();
+      const startToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+      const startSent = new Date(sent.getFullYear(), sent.getMonth(), sent.getDate());
+      return Math.max(0, Math.floor((startToday - startSent) / 86400000));
+    }
+    function statusBadge(status) {
+      const badge = document.createElement('span');
+      badge.className = `status-badge ${statusClass(status)}`;
+      badge.textContent = status || '—';
+      return badge;
+    }
+    function statusClass(status) {
+      return ({ 'на складі': 'status-stock', 'на заправці': 'status-work', 'заправлений на складі': 'status-ready', 'виданий': 'status-issued' })[status] || 'status-unknown';
+    }
+    function setDepartments() {
+      const previous = departmentFilter.value;
+      const values = [...new Set(cartridges.map(item => String(item.department || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'uk'));
+      departmentFilter.replaceChildren(new Option('Усі відділення', ''), ...values.map(value => new Option(value, value)));
+      if (values.includes(previous)) departmentFilter.value = previous;
+    }
+    function sortItems(items) {
+      if (selectedMode() === 'work') return items.sort((a, b) => (daysInWork(b) ?? -1) - (daysInWork(a) ?? -1));
+      if (selectedMode() === 'ready') return items.sort((a, b) => (dateValue(a.returnedAt)?.getTime() ?? Infinity) - (dateValue(b.returnedAt)?.getTime() ?? Infinity));
+      return items.sort((a, b) => String(a.id).localeCompare(String(b.id), 'en', { numeric: true }));
+    }
+    function makeCell(label, value) {
+      const cell = document.createElement('td');
+      cell.dataset.label = label;
+      if (value instanceof Node) cell.append(value);
+      else {
+        cell.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
+        if (value) cell.title = String(value);
+      }
+      return cell;
+    }
+    function rowFor(item) {
+      const row = document.createElement('tr');
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      row.setAttribute('aria-label', `Відкрити картку ${item.id}`);
+      row.append(makeCell('ID', item.id), makeCell('Найменування', item.name), makeCell('Відділення', item.department),
+        makeCell('Чий картридж', item.comment), makeCell('Статус', statusBadge(item.status)),
+        makeCell(selectedMode() === 'work' ? 'Днів на заправці' : selectedMode() === 'ready' ? 'Дата повернення' : 'Оновлено',
+          selectedMode() === 'work' ? (daysInWork(item) === null ? '—' : `${daysInWork(item)} дн.`) : selectedMode() === 'ready' ? formatDate(item.returnedAt) : formatDate(item.updatedAt)));
+      if (view === 'registry') row.append(makeCell('Заправок', Number(item.refillCount) || 0));
+      row.addEventListener('click', () => openCard(item.id));
+      row.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openCard(item.id); } });
+      return row;
+    }
+    function render() {
+      const query = searchInput.value.trim().toLocaleLowerCase('uk-UA');
+      const queryId = normalizeId(searchInput.value);
+      const chosenStatus = statusFilter.value;
+      const department = departmentFilter.value;
+      filtered = cartridges.filter(item => {
+        if (chosenStatus && item.status !== chosenStatus) return false;
+        if (department && item.department !== department) return false;
+        if (!query) return true;
+        if (queryId && normalizeId(item.id) === queryId) return true;
+        return [item.name, item.department, item.comment, item.id].some(value => String(value || '').toLocaleLowerCase('uk-UA').includes(query));
+      });
+      sortItems(filtered);
+      count.textContent = `Знайдено: ${filtered.length}`;
+      cardsBody.replaceChildren(...filtered.slice(0, visibleCount).map(rowFor));
+      renderRegistryChips();
+      empty.classList.toggle('hidden', filtered.length !== 0);
+      showMore.classList.toggle('hidden', visibleCount >= filtered.length);
+    }
+
+    function renderRegistryChips() {
+      if (view !== 'registry') return;
+      const counts = { '': cartridges.length };
+      FILTER_STATUSES.forEach(status => { counts[status] = cartridges.filter(item => item.status === status).length; });
+      const chips = [['', 'Усі'], ...FILTER_STATUSES.map(status => [status, status])];
+      registryChips.replaceChildren(...chips.map(([value, label]) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'status-chip ' + ({ 'на заправці': 'status-work', 'заправлений на складі': 'status-ready', 'виданий': 'status-issued' }[value] || '') + ((statusFilter.value || '') === value ? ' is-selected' : '');
+        const text = document.createElement('span'); text.textContent = label;
+        const count = document.createElement('small'); count.textContent = String(counts[value] || 0);
+        button.append(text, count);
+        button.addEventListener('click', () => { statusFilter.value = value; visibleCount = PAGE_SIZE; render(); });
+        return button;
+      }));
+    }
+    function saveListCache() {
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(cartridges)); } catch (_) { /* The live page still works without local storage. */ }
+    }
+    function useCartridges(items) {
+      cartridges = Array.isArray(items) ? items.map(item => item.status === 'зареєстровано' ? { ...item, status: 'на складі' } : item) : [];
+      setDepartments();
+      render();
+    }
+    function loadCachedList() {
+      try {
+        const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+        if (Array.isArray(cached)) { useCartridges(cached); return true; }
+      } catch (_) { /* Fetch the current list if storage is empty or malformed. */ }
+      return false;
+    }
+    async function refreshList() {
+      try {
+        const result = await call('listCartridges');
+        useCartridges(result.cartridges || []);
+        saveListCache();
+        if (message.textContent === 'Показано збережені картки; не вдалося оновити список.') clearMessage();
+      } catch (error) {
+        if (cartridges.length) showMessage('Показано збережені картки; не вдалося оновити список.', 'warning');
+        else showMessage(error.message, 'error');
+      }
+    }
+    function field(label, value) {
+      const box = document.createElement('div');
+      box.className = 'detail-field';
+      const title = document.createElement('span'); title.textContent = label;
+      const content = document.createElement('strong'); content.textContent = value === null || value === undefined || value === '' ? '—' : String(value);
+      box.append(title, content);
+      return box;
+    }
+    function renderDetail(data) {
+      detail = data;
+      const cartridge = data.cartridge;
+      selected = cartridge;
+      document.querySelector('#dialog-title').textContent = cartridge.id;
+      document.querySelector('#detail-fields').replaceChildren(
+        field('Найменування', cartridge.name), field('Відділення', cartridge.department),
+        field('Статус', cartridge.status), field('Коментар / власник', cartridge.comment),
+        field('Дата реєстрації', formatDate(cartridge.registeredAt)), field('Оновлено', formatDate(cartridge.updatedAt))
+      );
+      const cycle = data.currentCycle;
+      const cycleFields = document.querySelector('#cycle-fields');
+      if (cycle) cycleFields.replaceChildren(
+        field('Дата прийому', formatDate(cycle.receivedAt)), field('Дата відправки', formatDate(cycle.sentAt)),
+        field('Тип роботи', cycle.workType), field('Ціна', cycle.price === '' ? '' : `${cycle.price} грн`),
+        field('Дата повернення', formatDate(cycle.returnedAt)), field('Дата видачі', formatDate(cycle.issuedAt))
+      ); else cycleFields.replaceChildren(field('Цикл', 'Циклів ще немає'));
+      const cycles = document.querySelector('#all-cycles');
+      cycles.replaceChildren();
+      (data.cycles || []).slice().reverse().forEach((item, index) => {
+        const entry = document.createElement('div'); entry.className = 'cycle-entry';
+        const title = document.createElement('strong'); title.textContent = `Цикл ${data.cycles.length - index}: ${item.cycleId || ''}`;
+        const summary = document.createElement('span'); summary.textContent = `${formatDate(item.receivedAt)} · ${item.workType || 'тип не вказано'} · ${item.price === '' ? 'ціна не вказана' : `${item.price} грн`}`;
+        entry.append(title, summary); cycles.append(entry);
+      });
+      if (!data.cycles || !data.cycles.length) cycles.textContent = 'Заправок поки немає.';
+      const history = document.querySelector('#history-list');
+      history.replaceChildren();
+      (data.history || []).forEach(event => {
+        const entry = document.createElement('li');
+        const time = document.createElement('time'); time.textContent = formatDate(event.at);
+        const action = document.createElement('strong'); action.textContent = displayActionName(event.action) || 'Зміна';
+        const states = document.createElement('span'); states.textContent = `${event.statusBefore || '—'} → ${event.statusAfter || '—'}`;
+        const user = document.createElement('span'); user.textContent = `Користувач: ${event.user || '—'}`;
+        entry.append(time, action, states, user);
+        if (event.comment) { const comment = document.createElement('p'); comment.textContent = event.comment; entry.append(comment); }
+        history.append(entry);
+      });
+      if (!(data.history || []).length) history.innerHTML = '<li>Записів у журналі поки немає.</li>';
+      document.querySelector('#edit-status').value = cartridge.status;
+      document.querySelector('#edit-comment').value = cartridge.comment || '';
+      const workTypeInput = document.querySelector('#edit-work-type');
+      workTypeInput.value = cycle && cycle.workType ? cycle.workType : '';
+      workTypeInput.disabled = !cycle;
+      editReason.value = '';
+      saveEdit.disabled = true;
+      clearDetailMessage();
+    }
+    async function openCard(id) {
+      selected = cartridges.find(item => item.id === id) || null;
+      document.querySelector('#dialog-title').textContent = id;
+      document.querySelector('#detail-fields').replaceChildren(field('Завантаження', '…'));
+      document.querySelector('#cycle-fields').replaceChildren();
+      document.querySelector('#all-cycles').replaceChildren();
+      document.querySelector('#history-list').replaceChildren();
+      clearDetailMessage();
+      if (!dialog.open) dialog.showModal();
+      try { renderDetail(await call('getCartridge', { id })); }
+      catch (error) { showDetailMessage(error.message, 'error'); }
+    }
+    function updateListItem(data) {
+      if (!selected || !data.cartridge) return;
+      const item = { ...selected, ...data.cartridge };
+      const cycle = data.currentCycle || {};
+      item.receivedAt = cycle.receivedAt || '';
+      item.sentAt = cycle.sentAt || '';
+      item.workType = cycle.workType || '';
+      item.price = cycle.price === undefined ? '' : cycle.price;
+      item.returnedAt = cycle.returnedAt || '';
+      item.issuedAt = cycle.issuedAt || '';
+      cartridges = cartridges.map(existing => existing.id === item.id ? item : existing);
+      saveListCache();
+      render();
+      renderDetail(data);
+    }
+
+    searchInput.addEventListener('input', () => { visibleCount = PAGE_SIZE; render(); });
+    statusFilter.addEventListener('change', () => { visibleCount = PAGE_SIZE; updateCycleColumnHeading(); render(); });
+    departmentFilter.addEventListener('change', () => { visibleCount = PAGE_SIZE; render(); });
+    showMore.addEventListener('click', () => { visibleCount += PAGE_SIZE; render(); });
+    document.querySelector('#close-dialog').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+    editReason.addEventListener('input', () => { saveEdit.disabled = !editReason.value.trim(); });
+    document.querySelector('#edit-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!selected || !editReason.value.trim()) return;
+      const payload = { id: selected.id, reason: editReason.value.trim() };
+      const status = document.querySelector('#edit-status').value;
+      const comment = document.querySelector('#edit-comment').value;
+      const workType = document.querySelector('#edit-work-type').value;
+      if (status !== selected.status) payload.status = status;
+      if (comment !== (selected.comment || '')) payload.comment = comment;
+      const existingType = detail && detail.currentCycle ? detail.currentCycle.workType || '' : '';
+      if (workType && workType !== existingType) payload.workType = workType;
+      if (Object.keys(payload).length === 2) { showDetailMessage('Змініть хоча б одне поле.', 'warning'); return; }
+      saveEdit.disabled = true;
+      saveEdit.textContent = 'Зберігаємо…';
+      try {
+        updateListItem(await call('editCartridge', payload));
+        showDetailMessage('Зміни збережено й додано до журналу.', 'success');
+      } catch (error) { showDetailMessage(error.message, 'error'); }
+      finally { saveEdit.textContent = 'Зберегти зміни'; saveEdit.disabled = !editReason.value.trim(); }
+    });
+    document.querySelector('#undo-button').addEventListener('click', async event => {
+      if (!selected) return;
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        updateListItem(await call('undoLast', { id: selected.id }));
+        showDetailMessage('Останню дію скасовано.', 'success');
+      } catch (error) { showDetailMessage(error.message, 'error'); }
+      finally { button.disabled = false; }
+    });
+    document.querySelector('#reprint-button').addEventListener('click', () => {
+      if (selected) location.href = `add.html?reprint=${encodeURIComponent(selected.id)}`;
+    });
+
+    if (!getSession()) location.replace('login.html');
+    else {
+      const hadCache = loadCachedList();
+      if (!hadCache) count.textContent = 'Завантаження карток…';
+      refreshList();
+    }
+  </script>
+<script type="module" src="./table.js"></script></body>
+</html>

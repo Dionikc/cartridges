@@ -1,0 +1,100 @@
+export const ID_WIDTH = 6;
+
+export function normalizeId(value) {
+  let raw = String(value ?? '');
+  const query = raw.match(/[?&]c=([^&#]+)/i);
+  if (query) { try { raw = decodeURIComponent(query[1].replace(/\+/g, ' ')); } catch (_) { raw = query[1]; } }
+  raw = raw.replace(/\s+/g, '').replace(/^CRT-/i, '');
+  return /^\d+$/.test(raw) ? raw.padStart(ID_WIDTH, '0') : null;
+}
+
+export function parseCartridgeId(value) {
+  const raw = String(value || '').trim();
+  const queryId = raw.match(/[?&]c=([^&#]+)/i);
+  let candidate = raw;
+  if (queryId) {
+    try { candidate = decodeURIComponent(queryId[1].replace(/\+/g, ' ')); }
+    catch (_) { candidate = queryId[1]; }
+  }
+  if (/^(?:CRT-)?\d+$/i.test(candidate.trim())) return normalizeId(candidate);
+  const match = candidate.match(/(?:^|[^A-Z0-9])(CRT-\d{6,})(?![A-Z0-9])/i);
+  return match ? normalizeId(match[1]) : null;
+}
+
+export function readScannerPreferences(key, defaults = {}) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) || 'null');
+    return value && typeof value === 'object' ? { ...defaults, ...value } : { ...defaults };
+  } catch (_) {
+    return { ...defaults };
+  }
+}
+
+export function writeScannerPreferences(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch (_) { /* Preferences stay in memory for the current page. */ }
+}
+
+export class QrCamera {
+  constructor(readerId, { onDecoded, onDecodeError } = {}) {
+    if (!window.Html5Qrcode) throw new Error('Не вдалося завантажити сканер камери.');
+    this.scanner = new Html5Qrcode(readerId, {
+      verbose: false,
+      formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+      useBarCodeDetectorIfSupported: true
+    });
+    this.onDecoded = onDecoded || (() => {});
+    this.onDecodeError = onDecodeError || (() => {});
+    this.recentIds = new Map();
+    this.startedAt = 0;
+  }
+
+  async start() {
+    this.startedAt = performance.now();
+    try {
+      await this.scanner.start(
+        { facingMode: 'environment' },
+        {
+          fps: 18,
+          qrbox: (width, height) => {
+            const size = Math.max(1, Math.round(Math.min(width, height) * 0.7));
+            return { width: size, height: size };
+          },
+          disableFlip: true,
+          videoConstraints: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280, max: 1280 },
+            height: { ideal: 720, max: 720 }
+          }
+        },
+        async decodedText => {
+          const now = performance.now();
+          const id = parseCartridgeId(decodedText);
+          if (id) {
+            const previousAt = this.recentIds.get(id) || 0;
+            if (now - previousAt < 3000) return;
+            this.recentIds.set(id, now);
+            if (this.recentIds.size > 50) this.recentIds.delete(this.recentIds.keys().next().value);
+            try { this.scanner.pause(true); } catch (_) { return; }
+          }
+          await this.onDecoded({
+            decodedText,
+            id,
+            recognizedAt: now,
+            startupMs: Math.round(now - this.startedAt)
+          });
+        },
+        error => this.onDecodeError(error)
+      );
+    } catch (error) {
+      try { await this.scanner.stop(); } catch (_) { /* Start may not have acquired a stream. */ }
+      try { await this.scanner.clear(); } catch (_) { /* Reader may not have been initialized. */ }
+      throw error;
+    }
+  }
+
+  pause() { this.scanner.pause(true); }
+  resume() { this.scanner.resume(); }
+  async stop() { await this.scanner.stop(); }
+  async clear() { await this.scanner.clear(); }
+}

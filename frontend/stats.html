@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1017">
+  <title>Статистика — Облік картриджів</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div data-site-nav></div>
+  <main class="page page-wide stats-page">
+    <section class="dashboard-heading">
+      <p class="eyebrow">Аналітика</p>
+      <h1>Статистика</h1>
+      <p class="muted">Заправки, витрати та середній час за обраний період.</p>
+    </section>
+
+    <section class="card stats-period-card">
+      <form id="period-form" class="stats-period-form">
+        <div><label for="period">Період</label><select id="period"><option value="month">Місяць</option><option value="quarter">Квартал</option><option value="year">Рік</option><option value="custom">Свій діапазон</option></select></div>
+        <div id="custom-from-wrap" class="hidden"><label for="date-from">Від</label><input id="date-from" type="date"></div>
+        <div id="custom-to-wrap" class="hidden"><label for="date-to">До</label><input id="date-to" type="date"></div>
+        <button type="submit">Застосувати</button>
+      </form>
+      <p id="period-label" class="muted"></p>
+      <p id="loading" class="message hidden" role="status" aria-live="polite">Завантаження статистики…</p>
+      <p id="error" class="message error hidden" role="alert"></p>
+    </section>
+
+    <section class="stats-summary" aria-label="Підсумки">
+      <article class="card stats-metric"><span>Заправок</span><strong id="total-count">—</strong></article>
+      <article class="card stats-metric"><span>Загальна сума</span><strong id="total-amount">—</strong></article>
+      <article class="card stats-metric"><span>Середній час на заправці</span><strong id="average-days">—</strong></article>
+      <article class="card stats-metric"><span>Середня ціна заправки</span><strong id="average-price">—</strong></article>
+    </section>
+
+    <section class="stats-charts" aria-label="Графіки">
+      <article class="card stats-chart-card"><h2>Динаміка за місяцями</h2><div class="stats-chart-wrap"><canvas id="monthly-chart" aria-label="Кількість і сума заправок по місяцях"></canvas></div><p id="monthly-chart-fallback" class="muted hidden">Графік недоступний. Таблиці статистики лишаються доступними.</p></article>
+      <article class="card stats-chart-card"><h2>Типи роботи</h2><div class="stats-chart-wrap"><canvas id="work-chart" aria-label="Кількість заправок за типами роботи"></canvas></div><p id="work-chart-fallback" class="muted hidden">Графік недоступний. Таблиці статистики лишаються доступними.</p></article>
+    </section>
+
+    <section class="card stats-table-card">
+      <div class="stats-table-heading"><h2>Найменування</h2><button type="button" class="secondary" data-export="names">Експорт CSV</button></div>
+      <div class="table-scroll"><table class="data-table"><thead><tr><th><button class="table-sort" data-table="names" data-sort="name">Найменування</button></th><th class="numeric"><button class="table-sort" data-table="names" data-sort="count">Заправок</button></th><th class="numeric"><button class="table-sort" data-table="names" data-sort="amount">Сума</button></th><th class="numeric"><button class="table-sort" data-table="names" data-sort="averagePrice">Середня ціна</button></th></tr></thead><tbody id="names-body"></tbody></table></div>
+      <p id="names-empty" class="muted hidden">За цей період записів немає.</p>
+    </section>
+
+    <section class="card stats-table-card">
+      <div class="stats-table-heading"><h2>Відділення</h2><button type="button" class="secondary" data-export="departments">Експорт CSV</button></div>
+      <div class="table-scroll"><table class="data-table"><thead><tr><th><button class="table-sort" data-table="departments" data-sort="department">Відділення</button></th><th class="numeric"><button class="table-sort" data-table="departments" data-sort="count">Заправок</button></th><th class="numeric"><button class="table-sort" data-table="departments" data-sort="amount">Сума</button></th></tr></thead><tbody id="departments-body"></tbody></table></div>
+      <p id="departments-empty" class="muted hidden">За цей період записів немає.</p>
+    </section>
+
+    <section class="card stats-table-card">
+      <div class="stats-table-heading"><h2>Найчастіше заправлялися</h2><button type="button" class="secondary" data-export="cartridges">Експорт CSV</button></div>
+      <div class="table-scroll"><table class="data-table"><thead><tr><th><button class="table-sort" data-table="cartridges" data-sort="id">ID</button></th><th><button class="table-sort" data-table="cartridges" data-sort="name">Найменування</button></th><th><button class="table-sort" data-table="cartridges" data-sort="department">Відділення</button></th><th class="numeric"><button class="table-sort" data-table="cartridges" data-sort="count">Заправок</button></th></tr></thead><tbody id="cartridges-body"></tbody></table></div>
+      <p id="cartridges-empty" class="muted hidden">За цей період записів немає.</p>
+    </section>
+  </main>
+
+  <script type="module" src="./nav.js"></script>
+  <script type="module" src="./table.js"></script>
+  <script type="module">
+    import { call, getSession } from './api.js';
+
+    if (!getSession()) location.replace('login.html');
+    const CACHE_KEY = 'cartridgeStatsLastV1';
+    const $ = selector => document.querySelector(selector);
+    const period = $('#period');
+    const fromInput = $('#date-from');
+    const toInput = $('#date-to');
+    const loading = $('#loading');
+    const errorBox = $('#error');
+    let resultData = null;
+    let monthlyChart = null;
+    let workChart = null;
+    const tableState = {
+      names: { rows: [], key: 'count', direction: -1 },
+      departments: { rows: [], key: 'count', direction: -1 },
+      cartridges: { rows: [], key: 'count', direction: -1 }
+    };
+
+    function todayText(date = new Date()) {
+      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    }
+    function rangeForPreset(value) {
+      const now = new Date();
+      const to = todayText(now);
+      let from;
+      if (value === 'quarter') from = new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1);
+      else if (value === 'year') from = new Date(now.getFullYear(), 0, 1);
+      else from = new Date(now.getFullYear(), now.getMonth(), 1);
+      return { from: todayText(from), to };
+    }
+    function selectedRange() {
+      if (period.value === 'custom') return { from: fromInput.value, to: toInput.value };
+      return rangeForPreset(period.value);
+    }
+    function formatMoney(value) {
+      return new Intl.NumberFormat('uk-UA', { style: 'currency', currency: 'UAH', maximumFractionDigits: 2 }).format(Number(value) || 0);
+    }
+    function formatNumber(value, digits = 0) {
+      return new Intl.NumberFormat('uk-UA', { maximumFractionDigits: digits, minimumFractionDigits: digits }).format(Number(value) || 0);
+    }
+    function setPeriodLabel(range) {
+      $('#period-label').textContent = range.from && range.to ? `Період: ${range.from} — ${range.to}` : '';
+    }
+    function setBusy(busy) {
+      loading.classList.toggle('hidden', !busy);
+      $('#period-form button[type="submit"]').disabled = busy;
+    }
+    function readCache(range) {
+      try {
+        const cached = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+        return cached && cached.from === range.from && cached.to === range.to && cached.result ? cached : null;
+      } catch (_) { return null; }
+    }
+    function writeCache(range, result) {
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify({ from: range.from, to: range.to, result, period: period.value, customFrom: fromInput.value, customTo: toInput.value })); }
+      catch (_) { /* Статистика все одно доступна протягом поточного відкриття. */ }
+    }
+
+    function updateSummary(data) {
+      const summary = data.summary || {};
+      $('#total-count').textContent = formatNumber(summary.count);
+      $('#total-amount').textContent = formatMoney(summary.amount);
+      $('#average-days').textContent = summary.completedCycles ? `${formatNumber(summary.averageDays, 1)} дн.` : '—';
+      $('#average-price').textContent = summary.count ? formatMoney(summary.averagePrice) : '—';
+    }
+    function renderTable(kind, bodySelector, emptySelector, columns) {
+      const state = tableState[kind];
+      const rows = [...state.rows].sort((a, b) => {
+        const left = a[state.key], right = b[state.key];
+        const comparison = typeof left === 'number' || typeof right === 'number'
+          ? (Number(left) || 0) - (Number(right) || 0)
+          : String(left || '').localeCompare(String(right || ''), 'uk', { numeric: true, sensitivity: 'base' });
+        return comparison * state.direction;
+      });
+      const body = $(bodySelector);
+      body.replaceChildren(...rows.map(item => {
+        const row = document.createElement('tr');
+        columns.forEach(column => {
+          const cell = document.createElement('td');
+          const value = column.value(item);
+          if (column.link) {
+            const link = document.createElement('a');
+            link.href = `./cards.html?view=registry&id=${encodeURIComponent(value)}`;
+            link.textContent = String(value);
+            cell.append(link);
+          } else cell.textContent = String(value);
+          if (column.numeric) cell.classList.add('numeric');
+          row.append(cell);
+        });
+        return row;
+      }));
+      $(emptySelector).classList.toggle('hidden', rows.length > 0);
+    }
+    function renderTables(data) {
+      tableState.names.rows = data.byName || [];
+      tableState.departments.rows = data.byDepartment || [];
+      tableState.cartridges.rows = data.topCartridges || [];
+      renderTable('names', '#names-body', '#names-empty', [
+        { value: row => row.name }, { value: row => formatNumber(row.count), numeric: true },
+        { value: row => formatMoney(row.amount), numeric: true }, { value: row => formatMoney(row.averagePrice), numeric: true }
+      ]);
+      renderTable('departments', '#departments-body', '#departments-empty', [
+        { value: row => row.department }, { value: row => formatNumber(row.count), numeric: true },
+        { value: row => formatMoney(row.amount), numeric: true }
+      ]);
+      renderTable('cartridges', '#cartridges-body', '#cartridges-empty', [
+        { value: row => row.id, link: true }, { value: row => row.name || '—' },
+        { value: row => row.department || '—' }, { value: row => formatNumber(row.count), numeric: true }
+      ]);
+    }
+    function destroyChart(chart) { if (chart) chart.destroy(); }
+    function renderCharts(data) {
+      if (!window.Chart) {
+        $('#monthly-chart').classList.add('hidden'); $('#work-chart').classList.add('hidden');
+        $('#monthly-chart-fallback').classList.remove('hidden'); $('#work-chart-fallback').classList.remove('hidden');
+        return;
+      }
+      $('#monthly-chart').classList.remove('hidden'); $('#work-chart').classList.remove('hidden');
+      $('#monthly-chart-fallback').classList.add('hidden'); $('#work-chart-fallback').classList.add('hidden');
+      destroyChart(monthlyChart); destroyChart(workChart);
+      const monthly = data.byMonth || [];
+      monthlyChart = new Chart($('#monthly-chart'), {
+        data: { labels: monthly.map(row => row.month), datasets: [
+          { type: 'bar', label: 'Заправок', data: monthly.map(row => row.count), backgroundColor: '#40d9f3aa', borderColor: '#40d9f3', borderWidth: 1, yAxisID: 'count' },
+          { type: 'line', label: 'Сума, грн', data: monthly.map(row => row.amount), borderColor: '#42d392', backgroundColor: '#42d392', tension: .25, yAxisID: 'amount' }
+        ] },
+        options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales: {
+          count: { type: 'linear', position: 'left', beginAtZero: true, ticks: { precision: 0, color: '#b8c5d4' }, grid: { color: '#ffffff12' } },
+          amount: { type: 'linear', position: 'right', beginAtZero: true, ticks: { color: '#b8c5d4' }, grid: { drawOnChartArea: false } },
+          x: { ticks: { color: '#b8c5d4' }, grid: { color: '#ffffff0c' } }
+        }, plugins: { legend: { labels: { color: '#eaf2ff' } } } }
+      });
+      const work = data.byWorkType || [];
+      const colors = ['#40d9f3', '#42d392', '#ffb454', '#a78bfa', '#fb7185'];
+      workChart = new Chart($('#work-chart'), {
+        type: 'doughnut',
+        data: { labels: work.map(row => row.workType), datasets: [{ data: work.map(row => row.count), backgroundColor: work.map((_, index) => colors[index % colors.length]), borderColor: '#141c27', borderWidth: 3 }] },
+        options: { responsive: true, maintainAspectRatio: false, plugins: {
+          legend: { position: 'bottom', labels: { color: '#eaf2ff', padding: 16 } },
+          tooltip: { callbacks: { afterLabel: context => `Сума: ${formatMoney(work[context.dataIndex]?.amount)}` } }
+        } }
+      });
+    }
+    function render(data, range) {
+      resultData = data;
+      setPeriodLabel(range);
+      updateSummary(data); renderCharts(data); renderTables(data);
+    }
+    async function loadStats(range, useCache = false) {
+      if (!range.from || !range.to) { errorBox.textContent = 'Вкажіть обидві дати періоду.'; errorBox.classList.remove('hidden'); return; }
+      if (range.from > range.to) { errorBox.textContent = 'Дата «Від» має передувати даті «До».'; errorBox.classList.remove('hidden'); return; }
+      errorBox.classList.add('hidden'); setPeriodLabel(range);
+      if (useCache) {
+        const cached = readCache(range);
+        if (cached) render(cached.result, range);
+      }
+      setBusy(true);
+      try {
+        const fresh = await call('getStats', range);
+        writeCache(range, fresh); render(fresh, range);
+      } catch (error) {
+        errorBox.textContent = error.message || 'Не вдалося завантажити статистику.';
+        errorBox.classList.remove('hidden');
+      } finally { setBusy(false); }
+    }
+
+    period.addEventListener('change', () => {
+      const custom = period.value === 'custom';
+      $('#custom-from-wrap').classList.toggle('hidden', !custom);
+      $('#custom-to-wrap').classList.toggle('hidden', !custom);
+    });
+    $('#period-form').addEventListener('submit', event => {
+      event.preventDefault(); loadStats(selectedRange());
+    });
+    document.querySelectorAll('[data-sort]').forEach(button => button.addEventListener('click', () => {
+      const state = tableState[button.dataset.table];
+      if (state.key === button.dataset.sort) state.direction *= -1;
+      else { state.key = button.dataset.sort; state.direction = button.dataset.sort === 'count' || button.dataset.sort === 'amount' ? -1 : 1; }
+      if (resultData) renderTables(resultData);
+    }));
+    function exportCsv(kind) {
+      const dataSets = {
+        names: { headers: ['Найменування', 'Заправок', 'Сума, грн', 'Середня ціна, грн'], rows: resultData?.byName || [], fields: ['name', 'count', 'amount', 'averagePrice'] },
+        departments: { headers: ['Відділення', 'Заправок', 'Сума, грн'], rows: resultData?.byDepartment || [], fields: ['department', 'count', 'amount'] },
+        cartridges: { headers: ['ID', 'Найменування', 'Відділення', 'Заправок'], rows: resultData?.topCartridges || [], fields: ['id', 'name', 'department', 'count'] }
+      };
+      const report = dataSets[kind]; if (!report) return;
+      const quote = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+      const csv = '\uFEFF' + [report.headers, ...report.rows.map(row => report.fields.map(field => row[field]))].map(row => row.map(quote).join(',')).join('\r\n');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+      link.download = `statystyka-${kind}-${selectedRange().from}-${selectedRange().to}.csv`;
+      link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
+    document.querySelectorAll('[data-export]').forEach(button => button.addEventListener('click', () => exportCsv(button.dataset.export)));
+
+    let cachedAtOpen = null;
+    try { cachedAtOpen = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); } catch (_) { cachedAtOpen = null; }
+    if (cachedAtOpen?.result && cachedAtOpen.from && cachedAtOpen.to) {
+      if (['month', 'quarter', 'year', 'custom'].includes(cachedAtOpen.period)) period.value = cachedAtOpen.period;
+      if (period.value === 'custom') {
+        fromInput.value = cachedAtOpen.customFrom || cachedAtOpen.from;
+        toInput.value = cachedAtOpen.customTo || cachedAtOpen.to;
+        $('#custom-from-wrap').classList.remove('hidden');
+        $('#custom-to-wrap').classList.remove('hidden');
+      }
+      const cachedRange = { from: cachedAtOpen.from, to: cachedAtOpen.to };
+      render(cachedAtOpen.result, cachedRange);
+    }
+    const initialRange = cachedAtOpen?.result && cachedAtOpen.from && cachedAtOpen.to
+      ? { from: cachedAtOpen.from, to: cachedAtOpen.to }
+      : rangeForPreset('month');
+    fromInput.value = initialRange.from; toInput.value = initialRange.to;
+    loadStats(initialRange, true);
+  </script>
+</body>
+</html>

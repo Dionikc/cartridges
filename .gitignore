@@ -1,0 +1,18 @@
+# clasp credentials and deployment configuration
+.clasp.json
+.clasprc.json
+
+# Dependencies
+node_modules/
+
+# Local secrets and environment files
+.env
+.env.*
+secrets.*
+*secret*
+*credentials*
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/

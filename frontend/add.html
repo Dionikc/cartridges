@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1017">
+  <title>Додати + Друк QR — Облік картриджів</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+</head>
+<body>
+  <div data-site-nav></div>
+  <main class="page page-wide add-page">
+    <section class="dashboard-heading">
+      <p class="eyebrow">Реєстрація</p>
+      <h1>Додати + Друк QR</h1>
+      <p class="muted">Створіть картки й одразу підготуйте наклейки з QR-кодами.</p>
+    </section>
+
+    <section class="card stack add-controls" aria-labelledby="register-title">
+      <h2 id="register-title">Нові картриджі</h2>
+      <form id="register-form" class="add-form">
+        <div>
+          <label for="cartridge-name">Найменування</label>
+          <select id="cartridge-name" required disabled>
+            <option value="">Завантаження прайсу…</option>
+          </select>
+        </div>
+        <div>
+          <label for="department">Відділення</label>
+          <select id="department" required disabled>
+            <option value="">Завантаження відділень…</option>
+          </select>
+        </div>
+        <div>
+          <label for="quantity">Кількість</label>
+          <input id="quantity" type="number" min="1" max="100" step="1" value="1" required>
+        </div>
+        <div class="add-comment-field">
+          <label for="cartridge-comment">Коментар (чий картридж, кабінет, прізвище)</label>
+          <input id="cartridge-comment" type="text" maxlength="100" autocomplete="off" placeholder="Наприклад: кабінет 12, Іваненко">
+        </div>
+        <button id="create-button" type="submit" disabled><span id="create-spinner" class="spinner hidden" aria-hidden="true"></span><span id="create-button-label">Створити й показати наклейки</span></button>
+      </form>
+      <p id="add-message" class="message hidden" role="status" aria-live="polite"></p>
+      <section id="created-ids-panel" class="created-ids hidden" aria-live="polite">
+        <h3>Створені ID</h3>
+        <ul id="created-ids"></ul>
+      </section>
+    </section>
+
+    <section class="card stack add-controls" aria-labelledby="reprint-title">
+      <h2 id="reprint-title">Повторний друк</h2>
+      <p class="muted">Введіть ID через кому, пробіл або новий рядок. Діапазон: наприклад, 000123–000128.</p>
+      <label for="reprint-ids">ID картриджів</label>
+      <textarea id="reprint-ids" rows="3" placeholder="000123, 000124&#10;000130–000135"></textarea>
+      <button id="reprint-button" type="button" class="secondary"><span id="reprint-spinner" class="spinner hidden" aria-hidden="true"></span><span id="reprint-button-label">Знайти й показати наклейки</span></button>
+    </section>
+
+    <details class="card print-settings add-controls">
+      <summary>Налаштування наклейок і друку</summary>
+      <div class="print-settings-grid">
+        <div><label for="label-width">Ширина, мм</label><input id="label-width" type="number" min="20" max="200" step="1" value="40"></div>
+        <div><label for="label-height">Висота, мм</label><input id="label-height" type="number" min="15" max="150" step="1" value="30"></div>
+        <div><label for="labels-per-row">Наклейок у рядку</label><input id="labels-per-row" type="number" min="1" max="8" step="1" value="3"></div>
+        <div><label for="label-gap">Проміжок, мм</label><input id="label-gap" type="number" min="0" max="20" step="0.5" value="3"></div>
+        <label class="check-row print-comment-setting" for="print-comment"><input id="print-comment" type="checkbox"><span>Друкувати коментар під відділенням</span></label>
+      </div>
+      <p class="muted">Параметри зберігаються в цьому браузері.</p>
+    </details>
+
+    <section id="label-actions" class="label-actions add-controls hidden">
+      <p id="label-count" class="muted"></p>
+      <button id="print-button" type="button">Друкувати наклейки</button>
+    </section>
+
+    <section id="print-output" class="hidden" aria-label="Наклейки для друку">
+      <div id="labels-grid" class="labels-grid"></div>
+    </section>
+  </main>
+
+  <script type="module" src="./nav.js"></script>
+  <script type="module">
+    import { SCAN_BASE_URL } from './config.js';
+    import { call, getSession } from './api.js';
+    import { normalizeId } from './scanner.js';
+
+    const settingsKey = 'cartridgePrintSettings';
+    const listsCacheKey = 'cartridgeListsCache';
+    const nameSelect = document.querySelector('#cartridge-name');
+    const departmentSelect = document.querySelector('#department');
+    const quantityInput = document.querySelector('#quantity');
+    const commentInput = document.querySelector('#cartridge-comment');
+    const registerForm = document.querySelector('#register-form');
+    const createButton = document.querySelector('#create-button');
+    const createSpinner = document.querySelector('#create-spinner');
+    const createButtonLabel = document.querySelector('#create-button-label');
+    const message = document.querySelector('#add-message');
+    const createdIdsPanel = document.querySelector('#created-ids-panel');
+    const createdIdsList = document.querySelector('#created-ids');
+    const reprintIdsInput = document.querySelector('#reprint-ids');
+    const reprintButton = document.querySelector('#reprint-button');
+    const reprintSpinner = document.querySelector('#reprint-spinner');
+    const reprintButtonLabel = document.querySelector('#reprint-button-label');
+    const labelActions = document.querySelector('#label-actions');
+    const labelCount = document.querySelector('#label-count');
+    const printOutput = document.querySelector('#print-output');
+    const labelsGrid = document.querySelector('#labels-grid');
+    const printCommentInput = document.querySelector('#print-comment');
+    let displayedCartridges = [];
+    let displayedIdsSummary = [];
+    const settingInputs = {
+      width: document.querySelector('#label-width'),
+      height: document.querySelector('#label-height'),
+      columns: document.querySelector('#labels-per-row'),
+      gap: document.querySelector('#label-gap')
+    };
+
+    function showMessage(text, type = '') {
+      message.textContent = text;
+      message.className = 'message' + (type ? ' ' + type : '');
+    }
+
+    function hideMessage() {
+      message.textContent = '';
+      message.className = 'message hidden';
+    }
+
+    function readPrintSettings() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(settingsKey) || '{}');
+        Object.keys(settingInputs).forEach(key => {
+          const input = settingInputs[key];
+          const min = Number(input.min);
+          const max = Number(input.max);
+          const value = Number(saved[key]);
+          if (Number.isFinite(value) && value >= min && value <= max) input.value = String(value);
+        });
+        if (typeof saved.printComment === 'boolean') printCommentInput.checked = saved.printComment;
+      } catch (_) {
+        // Use the default dimensions when browser storage is unavailable.
+      }
+      applyPrintSettings();
+    }
+
+    function applyPrintSettings() {
+      const settings = {
+        width: Number(settingInputs.width.value),
+        height: Number(settingInputs.height.value),
+        columns: Number(settingInputs.columns.value),
+        gap: Number(settingInputs.gap.value),
+        printComment: printCommentInput.checked
+      };
+      printOutput.style.setProperty('--label-width', `${settings.width}mm`);
+      printOutput.style.setProperty('--label-height', `${settings.height}mm`);
+      printOutput.style.setProperty('--labels-per-row', settings.columns);
+      printOutput.style.setProperty('--label-gap', `${settings.gap}mm`);
+      printOutput.style.setProperty('--label-qr-size', `max(1mm, min(calc(var(--label-width) - 7.5mm), calc(var(--label-height) - 14mm)))`);
+      try { localStorage.setItem(settingsKey, JSON.stringify(settings)); } catch (_) { /* Printing still works without storage. */ }
+    }
+
+    function labelLink(id) {
+      const base = SCAN_BASE_URL.trim()
+        ? new URL(SCAN_BASE_URL.trim(), window.location.href).href
+        : new URL('./scan.html', window.location.href).href;
+      return `${base}${base.includes('?') ? '&' : '?'}c=${encodeURIComponent(id)}`;
+    }
+
+    function makeLabel(cartridge) {
+      const article = document.createElement('article');
+      article.className = 'print-label';
+      const qrHost = document.createElement('div');
+      qrHost.className = 'label-qr';
+      qrHost.setAttribute('role', 'img');
+      const id = String(cartridge.id || '').trim();
+      const qrUrl = labelLink(id);
+      qrHost.setAttribute('aria-label', `QR-код для ${id}`);
+      const idText = document.createElement('strong');
+      idText.className = 'label-id';
+      idText.textContent = id;
+      const department = document.createElement('strong');
+      department.className = 'label-department';
+      department.textContent = String(cartridge.department || '').toLocaleUpperCase('uk-UA');
+      const departmentLength = department.textContent.length;
+      const departmentFont = Math.max(5.5, 9 - Math.max(0, departmentLength - 12) * 0.13);
+      department.style.fontSize = `${departmentFont}pt`;
+      const comment = String(cartridge.comment || '').trim();
+      if (printCommentInput.checked && comment) {
+        article.classList.add('has-comment');
+        const commentText = document.createElement('span');
+        commentText.className = 'label-comment';
+        commentText.textContent = comment.length > 40 ? comment.slice(0, 39).trimEnd() + '.' : comment;
+        article.append(qrHost, department, idText, commentText);
+      } else {
+        article.append(qrHost, department, idText);
+      }
+      const link = document.createElement('code');
+      link.className = 'label-qr-link';
+      link.textContent = qrUrl;
+      article.append(link);
+
+      if (!window.QRCode) throw new Error('Не завантажилася бібліотека QR-кодів. Перевірте підключення до інтернету.');
+      new QRCode(qrHost, {
+        text: qrUrl,
+        width: 160,
+        height: 160,
+        colorDark: '#000000',
+        colorLight: '#ffffff',
+        correctLevel: QRCode.CorrectLevel.M
+      });
+      return article;
+    }
+
+    function showLabels(cartridges, idsForSummary = []) {
+      displayedCartridges = cartridges.slice();
+      displayedIdsSummary = idsForSummary.slice();
+      if (idsForSummary.length) {
+        createdIdsList.replaceChildren(...idsForSummary.map(id => {
+          const li = document.createElement('li');
+          li.textContent = id;
+          return li;
+        }));
+        createdIdsPanel.classList.remove('hidden');
+      } else {
+        createdIdsPanel.classList.add('hidden');
+      }
+      labelsGrid.replaceChildren();
+      cartridges.forEach(cartridge => labelsGrid.append(makeLabel(cartridge)));
+      applyPrintSettings();
+      printOutput.classList.toggle('hidden', cartridges.length === 0);
+      labelActions.classList.toggle('hidden', cartridges.length === 0);
+      labelCount.textContent = `Наклейок підготовлено: ${cartridges.length}.`;
+    }
+
+    function parseIdInput(source) {
+      const ids = [];
+      const seen = new Set();
+      const add = raw => {
+        const normalized = normalizeId(raw);
+        if (!normalized) throw new Error(`Некоректний ID: ${raw}.`);
+        if (!seen.has(normalized)) { ids.push(normalized); seen.add(normalized); }
+      };
+      const rangePattern = /(?:CRT-)?(\d{1,})\s*(?:\.\.|-|–|—)\s*(?:CRT-)?(\d{1,})(?!\d)/gi;
+      const remainder = String(source || '').replace(rangePattern, (full, first, last) => {
+        const start = Number(first), end = Number(last);
+        if (end < start) throw new Error(`Діапазон ${full} задано у зворотному порядку.`);
+        const width = Math.max(6, first.length, last.length);
+        if (end - start > 999) throw new Error('Діапазон не може містити понад 1000 ID.');
+        for (let value = start; value <= end; value++) add(String(value).padStart(width, '0'));
+        return ' ';
+      });
+      const tokens = remainder.split(/[\s,;]+/).filter(Boolean);
+      const invalid = tokens.filter(token => !/^(?:CRT-)?\d+$/i.test(token));
+      if (invalid.length) throw new Error(`Перевірте формат ID: ${invalid.slice(0, 5).join(', ')}.`);
+      tokens.forEach(add);
+      if (!ids.length) throw new Error('Введіть хоча б один ID або діапазон.');
+      return ids;
+    }
+    async function getCartridgesForReprint(ids) {
+      const cartridges = [];
+      const errors = [];
+      for (let index = 0; index < ids.length; index += 6) {
+        const batch = ids.slice(index, index + 6);
+        const results = await Promise.all(batch.map(async id => {
+          try {
+            const response = await call('getCartridge', { id });
+            return { cartridge: response.cartridge };
+          } catch (error) {
+            return { id, error: error.message };
+          }
+        }));
+        results.forEach(result => {
+          if (result.cartridge) cartridges.push(result.cartridge);
+          else errors.push(`${result.id}: ${result.error}`);
+        });
+      }
+      return { cartridges, errors };
+    }
+
+    function renderLists(result) {
+      const previousName = nameSelect.value;
+      const previousDepartment = departmentSelect.value;
+      const prices = Array.isArray(result.prices) ? result.prices : [];
+      const departments = Array.isArray(result.departments) ? result.departments : [];
+      nameSelect.replaceChildren(new Option('Оберіть найменування', ''));
+      prices.forEach(item => {
+        if (item && item.name) nameSelect.add(new Option(item.name, item.name));
+      });
+      departmentSelect.replaceChildren(new Option('Оберіть відділення', ''));
+      departments.forEach(name => departmentSelect.add(new Option(name, name)));
+      nameSelect.value = prices.some(item => item.name === previousName) ? previousName : '';
+      departmentSelect.value = departments.includes(previousDepartment) ? previousDepartment : '';
+      nameSelect.disabled = prices.length === 0;
+      departmentSelect.disabled = departments.length === 0;
+      createButton.disabled = nameSelect.disabled || departmentSelect.disabled;
+    }
+
+    function loadCachedLists() {
+      try {
+        const cached = JSON.parse(localStorage.getItem(listsCacheKey) || 'null');
+        if (cached && Array.isArray(cached.prices) && Array.isArray(cached.departments)) {
+          renderLists(cached);
+          return true;
+        }
+      } catch (_) {
+        // Load current lists from the API if cached data is unavailable or malformed.
+      }
+      return false;
+    }
+
+    async function loadLists() {
+      if (!getSession()) {
+        window.location.replace('login.html');
+        return;
+      }
+      const hasCachedLists = loadCachedLists();
+      try {
+        const result = await call('getLists');
+        renderLists(result);
+        try {
+          localStorage.setItem(listsCacheKey, JSON.stringify({ prices: result.prices || [], departments: result.departments || [] }));
+        } catch (_) { /* The form still works if browser storage is unavailable. */ }
+        if (createButton.disabled) showMessage('Додайте найменування й відділення у відповідні довідники.', 'warning');
+        else if (hasCachedLists) hideMessage();
+      } catch (error) {
+        if (hasCachedLists) showMessage('Не вдалося оновити довідники. Показано збережений список.', 'warning');
+        else showMessage(error.message, 'error');
+      }
+    }
+
+    registerForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!registerForm.reportValidity()) return;
+      const qty = Number(quantityInput.value);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 100) {
+        showMessage('Кількість має бути цілим числом від 1 до 100.', 'error');
+        return;
+      }
+      createButton.disabled = true;
+      createSpinner.classList.remove('hidden');
+      createButtonLabel.textContent = 'Створюємо картриджі…';
+      hideMessage();
+      try {
+        const result = await call('registerCartridges', {
+          name: nameSelect.value.trim(),
+          department: departmentSelect.value.trim(),
+          qty,
+          comment: commentInput.value.trim()
+        });
+        let cartridges = Array.isArray(result.cartridges) ? result.cartridges : [];
+        if (!cartridges.length && Array.isArray(result.ids)) {
+          cartridges = result.ids.map(id => ({
+            id,
+            name: nameSelect.value,
+            department: departmentSelect.value,
+            comment: commentInput.value.trim()
+          }));
+        }
+        const ids = cartridges.map(cartridge => cartridge.id);
+        if (!ids.length) throw new Error('Сервер не повернув створені ID.');
+        showLabels(cartridges, ids);
+        showMessage(`Створено картриджів: ${ids.length}.`, 'success');
+      } catch (error) {
+        showMessage(error.message, 'error');
+      } finally {
+        createSpinner.classList.add('hidden');
+        createButtonLabel.textContent = 'Створити й показати наклейки';
+        createButton.disabled = nameSelect.disabled || departmentSelect.disabled;
+      }
+    });
+
+    reprintButton.addEventListener('click', async () => {
+      reprintButton.disabled = true;
+      reprintSpinner.classList.remove('hidden');
+      reprintButtonLabel.textContent = 'Завантажуємо картриджі…';
+      hideMessage();
+      try {
+        const ids = parseIdInput(reprintIdsInput.value);
+        const result = await getCartridgesForReprint(ids);
+        showLabels(result.cartridges);
+        if (result.errors.length) {
+          const prefix = result.cartridges.length ? `Підготовлено ${result.cartridges.length} наклейок. ` : '';
+          showMessage(prefix + 'Не вдалося знайти деякі картриджі: ' + result.errors.join(' · '), result.cartridges.length ? 'warning' : 'error');
+        } else {
+          showMessage(`Знайдено картриджів: ${result.cartridges.length}.`, 'success');
+        }
+      } catch (error) {
+        showMessage(error.message, 'error');
+      } finally {
+        reprintSpinner.classList.add('hidden');
+        reprintButtonLabel.textContent = 'Знайти й показати наклейки';
+        reprintButton.disabled = false;
+      }
+    });
+
+    document.querySelector('#print-button').addEventListener('click', () => window.print());
+    Object.values(settingInputs).forEach(input => input.addEventListener('change', () => {
+      if (!input.reportValidity()) return;
+      applyPrintSettings();
+    }));
+    printCommentInput.addEventListener('change', () => {
+      applyPrintSettings();
+      if (displayedCartridges.length) showLabels(displayedCartridges, displayedIdsSummary);
+    });
+    readPrintSettings();
+    const reprintId = new URLSearchParams(window.location.search).get('reprint');
+    if (reprintId && normalizeId(reprintId)) {
+      reprintIdsInput.value = normalizeId(reprintId);
+      requestAnimationFrame(() => reprintIdsInput.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+    }
+    loadLists();
+  </script>
+</body>
+</html>
