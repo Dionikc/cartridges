@@ -600,7 +600,28 @@ h2 { font-size: 1.2rem; }
   .data-table tbody td:first-child, .data-table tbody td:last-child { grid-column: 1 / -1; }
   .data-table button { min-height: 40px; }
   .data-table th { position: static; }
-  .journal-comment-cell { align-items: start; }
+  /* Картки не успадковують десктопну min-width таблиць (напр. .journal-table 1080px). */
+  .data-table { min-width: 0; }
+  /* Спільні модифікатори клітинок для карток .data-table — їх може використати будь-яка сторінка:
+     cell-head — заголовок картки (вгорі, більший шрифт, без мітки); cell-nolabel — без мітки, у пів картки;
+     data-prefix — префікс перед значенням (напр. «→»); cell-meta — дрібний допоміжний рядок;
+     cell-full — на всю ширину; cell-last — у кінці картки; is-empty-mobile — не показувати на телефоні. */
+  .data-table tbody td.cell-head { display: block; grid-column: auto; }
+  .data-table tbody td.cell-nolabel { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; grid-column: auto; }
+  .data-table tbody td.cell-head { order: -1; color: #eef4ff; font-size: 1rem; font-weight: 750; }
+  .data-table tbody td.cell-head::before, .data-table tbody td.cell-nolabel::before { content: none; }
+  .data-table tbody td.cell-nolabel[data-prefix]::before { content: attr(data-prefix); color: var(--muted); font-weight: 700; }
+  .data-table tbody td.cell-meta { grid-column: auto; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; color: var(--muted); font-size: .8rem; }
+  .data-table tbody td.cell-meta::before { font-size: .72rem; }
+  .data-table tbody td.cell-meta > * { justify-self: start; }
+  .data-table tbody td.cell-full { grid-column: 1 / -1; }
+  .data-table tbody td.cell-last { order: 1; }
+  .data-table tbody td.is-empty-mobile { display: none !important; }
+  /* Журнал: колонкові обмеження десктопу не діють у картці; коментар переноситься повністю. */
+  .journal-table td:nth-child(n) { min-width: 0; max-width: none; }
+  .data-table tbody td.journal-comment-cell { display: block; white-space: normal; }
+  .data-table tbody td.journal-comment-cell::before { display: block; margin-bottom: .15rem; }
+  .journal-comment-cell .icon-button { min-height: 32px; margin-left: .4rem; vertical-align: middle; }
 }
 
 @media (max-width: 699px) {
@@ -610,4 +631,19 @@ h2 { font-size: 1.2rem; }
   .directory-actions { flex-direction: column; }
   .journal-filters .filter-actions { flex-direction: column; }
   .journal-filters .filter-actions button { min-height: 40px; }
+  /* Фільтри журналу на телефоні: дві колонки замість семи полів одне під одним. */
+  .journal-filters .directory-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .journal-filters .filter-actions { grid-column: 1 / -1; flex-direction: row; }
+  .journal-filters .filter-actions button { flex: 1 1 0; }
+}
+
+/* Згортуваний блок фільтрів: на комп'ютері розгорнутий і без заголовка, на телефоні згорнутий. */
+.collapsible-filters > summary { display: flex; align-items: center; gap: .45rem; min-height: 40px; font-weight: 750; cursor: pointer; list-style: none; }
+.collapsible-filters > summary::-webkit-details-marker { display: none; }
+.collapsible-filters > summary::before { content: '▸'; color: var(--cyan); }
+.collapsible-filters[open] > summary::before { content: '▾'; }
+.collapsible-filters[open] > summary { margin-bottom: .5rem; }
+.collapsible-filters .filters-count { color: var(--cyan); font-size: .85rem; }
+@media (min-width: 700px) {
+  .collapsible-filters > summary { display: none; }
 }
