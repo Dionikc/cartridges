@@ -57,17 +57,61 @@
       <button id="reprint-button" type="button" class="secondary"><span id="reprint-spinner" class="spinner hidden" aria-hidden="true"></span><span id="reprint-button-label">Знайти й показати наклейки</span></button>
     </section>
 
-    <details class="card print-settings add-controls">
+    <details id="print-settings" class="card print-settings add-controls">
       <summary>Налаштування наклейок і друку</summary>
       <div class="print-settings-grid">
-        <div><label for="label-width">Ширина, мм</label><input id="label-width" type="number" min="20" max="200" step="1" value="40"></div>
-        <div><label for="label-height">Висота, мм</label><input id="label-height" type="number" min="15" max="150" step="1" value="25"></div>
+        <div><label for="label-width">Ширина наклейки, мм</label><input id="label-width" type="number" min="20" max="200" step="1" value="40"></div>
+        <div><label for="label-height">Висота наклейки, мм</label><input id="label-height" type="number" min="15" max="150" step="1" value="25"></div>
         <div><label for="labels-per-row">Наклейок у рядку</label><input id="labels-per-row" type="number" min="1" max="8" step="1" value="3"></div>
         <div><label for="label-gap">Проміжок, мм</label><input id="label-gap" type="number" min="0" max="20" step="0.5" value="0"></div>
-        <label class="check-row print-comment-setting" for="print-comment"><input id="print-comment" type="checkbox"><span>Друкувати коментар</span></label>
       </div>
-      <p id="comment-fit-warning" class="message warning hidden" role="status">Коментар не влазить при такому розмірі наклейки й не буде надрукований.</p>
-      <p class="muted">Параметри зберігаються в цьому браузері.</p>
+
+      <section class="layout-editor" aria-labelledby="layout-editor-title">
+        <div class="layout-editor-head">
+          <h3 id="layout-editor-title">Редактор макету наклейки</h3>
+          <label class="layout-scale-field" for="layout-scale">Масштаб прев'ю
+            <select id="layout-scale">
+              <option value="2">2×</option>
+              <option value="3">3×</option>
+              <option value="4" selected>4×</option>
+              <option value="5">5×</option>
+              <option value="6">6×</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted">Перетягуйте елементи мишею або задавайте точні значення в мм. Координати рахуються від лівого верхнього кута наклейки; друк використовує той самий макет.</p>
+        <div class="layout-visibility">
+          <span>Показувати:</span>
+          <label class="check-row"><input type="checkbox" data-layout-visible="qr"><span>QR</span></label>
+          <label class="check-row"><input type="checkbox" data-layout-visible="department"><span>Відділення</span></label>
+          <label class="check-row"><input type="checkbox" data-layout-visible="id"><span>ID</span></label>
+          <label class="check-row"><input type="checkbox" data-layout-visible="comment"><span>Коментар</span></label>
+          <label class="check-row"><input id="layout-rotate" type="checkbox"><span>Текст повернутий на 180°</span></label>
+        </div>
+        <div class="layout-workspace">
+          <div class="layout-stage-wrap">
+            <div id="layout-stage" class="layout-stage" aria-label="Прев'ю макету наклейки"></div>
+            <p id="layout-stage-note" class="muted layout-stage-note"></p>
+          </div>
+          <div class="layout-panel">
+            <div id="layout-tabs" class="layout-tabs" role="tablist" aria-label="Елемент наклейки">
+              <button type="button" role="tab" data-layout-select="qr">QR</button>
+              <button type="button" role="tab" data-layout-select="text">Текстовий блок</button>
+              <button type="button" role="tab" data-layout-select="department">Відділення</button>
+              <button type="button" role="tab" data-layout-select="id">ID</button>
+              <button type="button" role="tab" data-layout-select="comment">Коментар</button>
+            </div>
+            <div id="layout-controls" class="layout-controls"></div>
+          </div>
+        </div>
+        <div class="layout-actions">
+          <button id="layout-save" type="button">Зберегти макет</button>
+          <button id="layout-reset" type="button" class="secondary">Скинути до типового макету</button>
+          <span id="layout-status" class="muted" role="status"></span>
+        </div>
+      </section>
+      <p id="comment-fit-warning" class="message warning hidden" role="status">На деяких наклейках коментар не вміщується повністю й обрізаний з «…». Збільште його область або зменшіть інші елементи.</p>
+      <p class="muted">Розмір і розкладка наклейок зберігаються в цьому браузері; макет — окремо для кожного розміру наклейки.</p>
     </details>
 
     <section id="label-actions" class="label-actions add-controls hidden">
@@ -87,6 +131,7 @@
     import { normalizeId } from './scanner.js';
 
     const settingsKey = 'cartridgePrintSettings';
+    const layoutKeyPrefix = 'cartridgeLabelLayout:';
     const listsCacheKey = 'cartridgeListsCache';
     const nameSelect = document.querySelector('#cartridge-name');
     const departmentSelect = document.querySelector('#department');
@@ -107,8 +152,16 @@
     const labelCount = document.querySelector('#label-count');
     const printOutput = document.querySelector('#print-output');
     const labelsGrid = document.querySelector('#labels-grid');
-    const printCommentInput = document.querySelector('#print-comment');
     const commentFitWarning = document.querySelector('#comment-fit-warning');
+    const printSettings = document.querySelector('#print-settings');
+    const layoutStage = document.querySelector('#layout-stage');
+    const layoutStageNote = document.querySelector('#layout-stage-note');
+    const layoutScaleSelect = document.querySelector('#layout-scale');
+    const layoutRotateInput = document.querySelector('#layout-rotate');
+    const layoutTabs = document.querySelector('#layout-tabs');
+    const layoutControls = document.querySelector('#layout-controls');
+    const layoutStatus = document.querySelector('#layout-status');
+    const visibilityInputs = [...document.querySelectorAll('[data-layout-visible]')];
     let displayedCartridges = [];
     let displayedIdsSummary = [];
     const settingInputs = {
@@ -128,7 +181,156 @@
       message.className = 'message hidden';
     }
 
+    // ---------- Модель макета наклейки ----------
+    // Усі координати й розміри — у мм від лівого верхнього кута наклейки. Та сама модель
+    // рендериться і в прев'ю редактора, і в наклейки для друку однією функцією makeLabel().
+    const MM_TO_PX = 96 / 25.4;
+    const QUIET_ZONE = 1.6;
+    const TEXT_ELEMENTS = ['department', 'id', 'comment'];
+    const FIT_PRIORITY = ['id', 'comment', 'department'];
+    const ALIGNMENTS = { left: 'ліворуч', center: 'по центру', right: 'праворуч' };
+    const ELEMENT_TITLES = { qr: 'QR-код', text: 'Текстовий блок', department: 'Відділення', id: 'ID', comment: 'Коментар' };
+    const SAMPLE_CARTRIDGE = { id: '000123', department: 'Терапевтичне відділення', comment: 'каб. 214, Петренко' };
+    let layout = null;
+    let savedLayoutJson = '';
+    let selectedElement = 'qr';
+    let editorScale = 4;
+    let printRenderTimer = 0;
+
+    function round1(value) {
+      return Math.round(value * 10) / 10;
+    }
+
+    function clampNumber(value, min, max, fallback) {
+      const number = Number(value);
+      if (!Number.isFinite(number)) return fallback;
+      return Math.min(max, Math.max(min, number));
+    }
+
+    function layoutKey(width, height) {
+      return `${layoutKeyPrefix}${width}x${height}`;
+    }
+
+    // Окремі області за замовчуванням ділять текстовий блок на три смуги; при повороті порядок дзеркальний.
+    function stackedTextBoxes(text, rotate) {
+      const parts = { department: 0.45, id: 0.2, comment: 0.35 };
+      const order = rotate ? ['comment', 'id', 'department'] : ['department', 'id', 'comment'];
+      const boxes = {};
+      let y = text.y;
+      order.forEach(name => {
+        const h = round1(text.h * parts[name]);
+        boxes[name] = { x: text.x, y: round1(y), w: text.w, h };
+        y += h;
+      });
+      return boxes;
+    }
+
+    // Типовий макет: QR ліворуч по центру, праворуч спільний текстовий блок із поворотом на 180°.
+    function defaultLayout(width, height, commentVisible = false) {
+      const margin = 0.5;
+      const gap = 0.7;
+      const qrSize = round1(Math.max(5, Math.min(height - 2 * margin - 2 * QUIET_ZONE, width - 2 * margin - 2 * QUIET_ZONE - 11 - gap)));
+      const qrBox = qrSize + 2 * QUIET_ZONE;
+      const textX = round1(margin + qrBox + gap);
+      const text = { x: textX, y: margin, w: round1(Math.max(1, width - textX - margin)), h: round1(height - 2 * margin) };
+      const boxes = stackedTextBoxes(text, true);
+      return {
+        version: 1,
+        width,
+        height,
+        rotateText: true,
+        qr: { visible: true, x: margin, y: round1(Math.max(0, (height - qrBox) / 2)), size: qrSize },
+        text,
+        department: { visible: true, free: false, ...boxes.department, fontSize: null, align: 'left', maxLines: 2 },
+        id: { visible: true, free: false, ...boxes.id, fontSize: null, align: 'left', maxLines: 1 },
+        comment: { visible: commentVisible, free: false, ...boxes.comment, fontSize: null, align: 'left', maxLines: 0 }
+      };
+    }
+
+    function clampBox(box, width, height) {
+      box.w = round1(clampNumber(box.w, 1, width, width));
+      box.h = round1(clampNumber(box.h, 1, height, height));
+      box.x = round1(clampNumber(box.x, 0, width - box.w, 0));
+      box.y = round1(clampNumber(box.y, 0, height - box.h, 0));
+    }
+
+    function maxQrSize(target) {
+      return Math.max(5, round1(Math.min(target.width, target.height) - 2 * QUIET_ZONE));
+    }
+
+    // Утримує всі елементи в межах наклейки.
+    function clampLayout(target) {
+      const { width, height } = target;
+      target.qr.size = round1(clampNumber(target.qr.size, 5, maxQrSize(target), maxQrSize(target)));
+      const qrBox = target.qr.size + 2 * QUIET_ZONE;
+      target.qr.x = round1(clampNumber(target.qr.x, 0, Math.max(0, width - qrBox), 0));
+      target.qr.y = round1(clampNumber(target.qr.y, 0, Math.max(0, height - qrBox), 0));
+      clampBox(target.text, width, height);
+      TEXT_ELEMENTS.forEach(name => {
+        const item = target[name];
+        clampBox(item, width, height);
+        item.fontSize = item.fontSize === null || item.fontSize === undefined || item.fontSize === '' ? null : clampNumber(item.fontSize, 4, 72, null);
+        item.maxLines = Math.round(clampNumber(item.maxLines, 0, 20, 0));
+        if (!ALIGNMENTS[item.align]) item.align = 'left';
+      });
+      return target;
+    }
+
+    // Збережені дані зливаються з типовим макетом для того ж розміру: неповне значення не ламає друк.
+    function normalizeLayout(raw, width, height, commentVisible) {
+      const base = defaultLayout(width, height, commentVisible);
+      if (!raw || typeof raw !== 'object' || Number(raw.width) !== width || Number(raw.height) !== height) return base;
+      const result = { ...base, rotateText: raw.rotateText !== false };
+      result.qr = { ...base.qr, ...(raw.qr || {}), visible: !raw.qr || raw.qr.visible !== false };
+      result.text = { ...base.text, ...(raw.text || {}) };
+      TEXT_ELEMENTS.forEach(name => {
+        const saved = raw[name] || {};
+        result[name] = { ...base[name], ...saved, visible: typeof saved.visible === 'boolean' ? saved.visible : base[name].visible, free: saved.free === true };
+      });
+      return clampLayout(result);
+    }
+
+    // Пропорційне перерахування під нові межі наклейки (коли для нового розміру немає збереженого макета).
+    function scaleLayout(source, width, height) {
+      const rx = width / source.width;
+      const ry = height / source.height;
+      const rf = Math.min(rx, ry);
+      const scaleBox = box => ({ ...box, x: box.x * rx, y: box.y * ry, w: box.w * rx, h: box.h * ry });
+      const result = {
+        ...source,
+        width,
+        height,
+        qr: { ...source.qr, x: source.qr.x * rx, y: source.qr.y * ry, size: source.qr.size * rf },
+        text: scaleBox(source.text)
+      };
+      TEXT_ELEMENTS.forEach(name => {
+        const item = scaleBox(source[name]);
+        if (item.fontSize) item.fontSize = Math.round(item.fontSize * rf * 4) / 4;
+        result[name] = item;
+      });
+      return clampLayout(result);
+    }
+
+    function readSavedLayout(width, height) {
+      try {
+        const raw = localStorage.getItem(layoutKey(width, height));
+        return raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function layoutsEqual(first, second) {
+      return JSON.stringify(first) === JSON.stringify(second);
+    }
+
+    // ---------- Налаштування друку ----------
+    function currentSize() {
+      return { width: Number(settingInputs.width.value), height: Number(settingInputs.height.value) };
+    }
+
     function readPrintSettings() {
+      let legacyPrintComment = false;
       try {
         const saved = JSON.parse(localStorage.getItem(settingsKey) || '{}');
         Object.keys(settingInputs).forEach(key => {
@@ -143,10 +345,17 @@
           settingInputs.height.value = '25';
           if (Number(saved.gap) === 3) settingInputs.gap.value = '0';
         }
-        if (typeof saved.printComment === 'boolean') printCommentInput.checked = saved.printComment;
+        // Старе налаштування «Друкувати коментар» стає видимістю коментаря в типовому макеті.
+        legacyPrintComment = saved.printComment === true;
+        if ([...layoutScaleSelect.options].some(option => option.value === String(saved.editorScale))) layoutScaleSelect.value = String(saved.editorScale);
       } catch (_) {
         // Use the default dimensions when browser storage is unavailable.
       }
+      editorScale = Number(layoutScaleSelect.value) || 4;
+      const { width, height } = currentSize();
+      const saved = readSavedLayout(width, height);
+      layout = normalizeLayout(saved, width, height, legacyPrintComment);
+      savedLayoutJson = saved ? JSON.stringify(layout) : '';
       applyPrintSettings();
     }
 
@@ -156,29 +365,13 @@
         height: Number(settingInputs.height.value),
         columns: Number(settingInputs.columns.value),
         gap: Number(settingInputs.gap.value),
-        printComment: printCommentInput.checked
+        editorScale
       };
       printOutput.style.setProperty('--label-width', `${settings.width}mm`);
       printOutput.style.setProperty('--label-height', `${settings.height}mm`);
       printOutput.style.setProperty('--labels-per-row', settings.columns);
       printOutput.style.setProperty('--label-gap', `${settings.gap}mm`);
       labelsGrid.style.width = `${settings.columns * settings.width + (settings.columns - 1) * settings.gap}mm`;
-      const quietZone = 1.6;
-      const qrSize = Math.max(1, Math.min(
-        settings.height - 1 - quietZone * 2,
-        settings.width - 1 - quietZone * 2 - 11 - 0.7
-      ));
-      printOutput.style.setProperty('--label-qr-size', `${qrSize}mm`);
-      printOutput.style.setProperty('--label-qr-box-size', `${qrSize + quietZone * 2}mm`);
-      printOutput.style.setProperty('--label-quiet-zone', `${quietZone}mm`);
-      // Фіксована область тексту: ширина наклейки − поля (2×0.5) − QR із тихою зоною − проміжок 0.7 мм. Рамки немає.
-      const textWidth = Math.max(1, settings.width - 1 - (qrSize + quietZone * 2) - 0.7);
-      const textHeight = Math.max(1, settings.height - 1);
-      printOutput.style.setProperty('--label-text-width', `${textWidth}mm`);
-      printOutput.style.setProperty('--label-text-height', `${textHeight}mm`);
-      printOutput.classList.toggle('small-labels', settings.width < 35 || settings.height < 25);
-      const hasPrintedComments = settings.printComment && displayedCartridges.some(cartridge => String(cartridge.comment || '').trim());
-      commentFitWarning.classList.toggle('hidden', !(hasPrintedComments && (settings.width < 35 || settings.height < 25)));
       try { localStorage.setItem(settingsKey, JSON.stringify(settings)); } catch (_) { /* Printing still works without storage. */ }
     }
 
@@ -219,63 +412,99 @@
       return svg;
     }
 
-    function makeLabel(cartridge) {
+    function placeBox(element, box) {
+      element.style.left = `${box.x}mm`;
+      element.style.top = `${box.y}mm`;
+      element.style.width = `${box.w}mm`;
+      element.style.height = `${box.h}mm`;
+    }
+
+    function labelTexts(cartridge) {
+      return {
+        department: String(cartridge.department || '').trim().toLocaleUpperCase('uk-UA'),
+        id: String(cartridge.id || '').trim(),
+        comment: String(cartridge.comment || '').trim() // Коментар друкується повністю.
+      };
+    }
+
+    function makeTextElement(name, text, config) {
+      const element = document.createElement(name === 'comment' ? 'span' : 'strong');
+      element.className = `label-${name}`;
+      element.textContent = text;
+      element.title = text;
+      element.style.textAlign = config.align;
+      return element;
+    }
+
+    // Текстова група: фіксована область з overflow: hidden; поворот на 180° — лише у внутрішнього елемента.
+    function makeTextGroup(box, names, texts, target, dataElement) {
+      const group = document.createElement('div');
+      group.className = 'label-box';
+      group.dataset.el = dataElement;
+      group.dataset.names = names.join(' ');
+      placeBox(group, box);
+      const inner = document.createElement('div');
+      inner.className = 'label-text' + (target.rotateText ? ' is-rotated' : '');
+      names.forEach(name => {
+        const element = makeTextElement(name, texts[name], target[name]);
+        if (dataElement === 'text') element.dataset.el = name;
+        inner.append(element);
+      });
+      group.append(inner);
+      return group;
+    }
+
+    function makeLabel(cartridge, target = layout, { preview = false } = {}) {
       const article = document.createElement('article');
       article.className = 'print-label';
-      const qrHost = document.createElement('div');
-      qrHost.className = 'label-qr';
-      qrHost.setAttribute('role', 'img');
-      const id = String(cartridge.id || '').trim();
-      const qrUrl = labelLink(id);
-      qrHost.setAttribute('aria-label', `QR-код для ${id}`);
-      qrHost.append(buildQrSvg(qrUrl));
-      const idText = document.createElement('strong');
-      idText.className = 'label-id';
-      idText.textContent = id;
-      const department = document.createElement('strong');
-      department.className = 'label-department';
-      const departmentName = String(cartridge.department || '').toLocaleUpperCase('uk-UA');
-      department.textContent = departmentName;
-      department.title = departmentName;
-      // Зовнішній контейнер має фіксований розмір і обрізає вміст; повертається лише внутрішній блок.
-      const textBox = document.createElement('div');
-      textBox.className = 'label-text-box';
-      const textBlock = document.createElement('div');
-      textBlock.className = 'label-text';
-      textBlock.append(department, idText);
-      textBox.append(textBlock);
-      const comment = String(cartridge.comment || '').trim();
-      if (printCommentInput.checked && comment) {
-        article.classList.add('has-comment');
-        const commentText = document.createElement('span');
-        commentText.className = 'label-comment';
-        commentText.textContent = comment; // Коментар друкується повністю.
-        commentText.title = comment;
-        textBlock.append(commentText);
+      article.style.width = `${target.width}mm`;
+      article.style.height = `${target.height}mm`;
+      article.style.flexBasis = `${target.width}mm`;
+      const texts = labelTexts(cartridge);
+      const qrUrl = labelLink(texts.id);
+      if (target.qr.visible) {
+        const qrHost = document.createElement('div');
+        qrHost.className = 'label-qr';
+        qrHost.dataset.el = 'qr';
+        qrHost.setAttribute('role', 'img');
+        qrHost.setAttribute('aria-label', `QR-код для ${texts.id}`);
+        const qrBox = target.qr.size + 2 * QUIET_ZONE;
+        placeBox(qrHost, { x: target.qr.x, y: target.qr.y, w: qrBox, h: qrBox });
+        qrHost.style.padding = `${QUIET_ZONE}mm`;
+        qrHost.append(buildQrSvg(qrUrl));
+        article.append(qrHost);
       }
-      article.append(qrHost, textBox);
-      const link = document.createElement('code');
-      link.className = 'label-qr-link';
-      link.textContent = qrUrl;
-      article.append(link);
+      const shown = TEXT_ELEMENTS.filter(name => target[name].visible && texts[name]);
+      const flow = shown.filter(name => !target[name].free);
+      if (flow.length) article.append(makeTextGroup(target.text, flow, texts, target, 'text'));
+      shown.filter(name => target[name].free).forEach(name => article.append(makeTextGroup(target[name], [name], texts, target, name)));
+      if (!preview) {
+        const link = document.createElement('code');
+        link.className = 'label-qr-link';
+        link.textContent = qrUrl;
+        article.append(link);
+      }
       return article;
     }
 
-    // Пріоритет місця в текстовому блоці: ID (1 рядок, фіксований кегль) → повний коментар → відділення в залишок.
-    const LABEL_FONT = {
-      step: 0.25,
-      id: 9, idMin: 5.5,
-      commentMax: 9, commentMin: 6, commentFallbackMin: 5, commentPreferredLines: 3,
-      departmentMax: 36, departmentMin: 6, departmentClampMin: 5
+    // ---------- Підбір кегля ----------
+    // У спільному текстовому блоці за замовчуванням: ID (1 рядок, невеликий кегль) → повний коментар →
+    // відділення в залишок висоти з «…». Елементи з явно заданим кеглем розміщуються першими.
+    const FONT_LIMITS = {
+      department: { max: 36, freeMax: 36, min: 6, fallbackMin: 5, preferredLines: 2 },
+      id: { max: 9, freeMax: 24, min: 5.5, fallbackMin: 5.5, preferredLines: 1 },
+      comment: { max: 9, freeMax: 24, min: 6, fallbackMin: 5, preferredLines: 3 }
     };
+    const FONT_STEP = 0.25;
 
     // Найбільший кегль із сітки min..max (крок 0.25 pt), для якого fits(size) повертає true; null, якщо жоден.
     function largestFittingSize(min, max, fits) {
-      const steps = Math.floor((max - min) / LABEL_FONT.step + 1e-6);
+      if (max < min) return null;
+      const steps = Math.floor((max - min) / FONT_STEP + 1e-6);
       let low = 0, high = steps, best = null;
       while (low <= high) {
         const middle = Math.floor((low + high) / 2);
-        const size = min + middle * LABEL_FONT.step;
+        const size = min + middle * FONT_STEP;
         if (fits(size)) { best = size; low = middle + 1; } else { high = middle - 1; }
       }
       return best;
@@ -294,105 +523,119 @@
       return Boolean(element) && getComputedStyle(element).display !== 'none';
     }
 
-    function fitIdFont(id) {
-      const size = largestFittingSize(LABEL_FONT.idMin, LABEL_FONT.id, value => {
-        id.style.fontSize = `${value}pt`;
-        return id.scrollWidth <= id.clientWidth;
-      }) ?? LABEL_FONT.idMin;
-      id.style.fontSize = `${size}pt`;
+    function clampLines(element, size, maxLines, maxHeight) {
+      element.style.fontSize = `${size}pt`;
+      element.style.overflowWrap = 'anywhere';
+      const lineHeight = parseFloat(getComputedStyle(element).lineHeight) || ptToPx(size) * 1.15;
+      const lines = Math.min(maxLines, Math.floor((maxHeight + 0.5) / lineHeight));
+      if (lines < 1) return false;
+      element.style.setProperty('--clamp-lines', lines);
+      element.classList.add('is-clamped');
+      return true;
     }
 
-    // Коментар: повністю, бажано ≤3 рядки, кегль до 6 pt; якщо задовгий — більше рядків, далі до 5 pt.
-    // Лише коли він не влазить навіть так, обрізається з «…» і показується попередження.
-    function fitCommentFont(comment, maxHeight) {
-      const text = comment.title || comment.textContent || '';
-      comment.textContent = text;
-      const fits = (size, maxLines) => {
-        comment.style.fontSize = `${size}pt`;
-        return lineCount(comment) <= maxLines && comment.offsetHeight <= maxHeight && comment.scrollWidth <= comment.clientWidth;
+    // Повертає true, якщо текст показано повністю; false — якщо обрізано з «…» або приховано.
+    function fitText(element, options) {
+      element.classList.remove('is-clamped');
+      element.style.removeProperty('--clamp-lines');
+      element.style.display = '';
+      element.style.overflowWrap = 'normal';
+      const maxHeight = Math.max(0, options.maxHeight);
+      const maxLines = options.maxLines;
+      const fits = (size, lines) => {
+        element.style.fontSize = `${size}pt`;
+        return lineCount(element) <= lines && element.offsetHeight <= maxHeight + 0.5 && element.scrollWidth <= element.clientWidth;
       };
-      // Спершу цілими словами (не дрібніше 6 pt), потім із переносом посеред слова.
-      for (const wrap of ['normal', 'anywhere']) {
-        comment.style.overflowWrap = wrap;
-        let size = largestFittingSize(LABEL_FONT.commentMin, LABEL_FONT.commentMax, value => fits(value, LABEL_FONT.commentPreferredLines));
-        if (size === null) size = largestFittingSize(wrap === 'normal' ? LABEL_FONT.commentMin : LABEL_FONT.commentFallbackMin, LABEL_FONT.commentMin, value => fits(value, Infinity));
-        if (size !== null) {
-          fits(size, Infinity);
-          return true;
-        }
+      if (options.fixed) {
+        element.style.fontSize = `${options.fixed}pt`;
+        if (element.scrollWidth > element.clientWidth) element.style.overflowWrap = 'anywhere';
+        if (lineCount(element) <= maxLines && element.offsetHeight <= maxHeight + 0.5) return true;
+        if (!clampLines(element, options.fixed, maxLines, maxHeight)) element.style.display = 'none';
+        return false;
       }
-      comment.style.fontSize = `${LABEL_FONT.commentFallbackMin}pt`;
-      const characters = [...text];
-      let low = 1, high = characters.length - 1, best = 0;
-      while (low <= high) {
-        const middle = Math.floor((low + high) / 2);
-        comment.textContent = characters.slice(0, middle).join('').trimEnd() + '…';
-        if (comment.offsetHeight <= maxHeight) { best = middle; low = middle + 1; } else { high = middle - 1; }
+      // Цілі слова, якщо кегль не набагато менший (≥70%) за варіант із переносом посеред слова.
+      const search = (min, max, lines, wholeWordsMin = min) => {
+        element.style.overflowWrap = 'normal';
+        const wholeWords = largestFittingSize(Math.max(min, wholeWordsMin), max, size => fits(size, lines));
+        element.style.overflowWrap = 'anywhere';
+        const anywhere = largestFittingSize(min, max, size => fits(size, lines));
+        const useWholeWords = wholeWords !== null && (anywhere === null || wholeWords >= anywhere * 0.7);
+        const size = useWholeWords ? wholeWords : anywhere;
+        if (size === null) return null;
+        element.style.overflowWrap = useWholeWords ? 'normal' : 'anywhere';
+        element.style.fontSize = `${size}pt`;
+        return size;
+      };
+      const preferredLines = Math.min(options.preferredLines, maxLines);
+      if (search(options.min, options.max, preferredLines) !== null) return true;
+      // Задовгий текст (коментар): більше рядків дрібним кеглем замість обрізання.
+      // Цілими словами — не дрібніше мінімального кегля; дрібніше лише з переносом посеред слова.
+      if (maxLines > preferredLines && search(options.fallbackMin, options.min, maxLines, options.min) !== null) return true;
+      for (let size = options.min; size >= options.fallbackMin - 1e-6; size -= FONT_STEP) {
+        if (clampLines(element, size, maxLines, maxHeight)) return false;
       }
-      if (best) comment.textContent = characters.slice(0, best).join('').trimEnd() + '…';
-      else comment.style.display = 'none';
+      element.style.display = 'none';
       return false;
     }
 
-    // Відділення: найбільший кегль, з яким воно вміщується в 1–2 рядки в залишку висоти;
-    // інакше обрізається з «…» до 2 (або 1) рядків, не забираючи місце в ID і коментаря.
-    function fitDepartmentFont(department, maxHeight) {
-      department.classList.remove('is-clamped');
-      department.style.removeProperty('--department-lines');
-      department.style.display = '';
-      // Цілі слова, якщо кегль не набагато менший (≥70%) за варіант із переносом посеред слова;
-      // обрізання з «…» лише коли не вийшло жодним способом.
-      const sizeFor = wrap => {
-        department.style.overflowWrap = wrap;
-        return largestFittingSize(LABEL_FONT.departmentMin, LABEL_FONT.departmentMax, value => {
-          department.style.fontSize = `${value}pt`;
-          return lineCount(department) <= 2 && department.offsetHeight <= maxHeight && department.scrollWidth <= department.clientWidth;
+    function fitTextGroup(group, target) {
+      const names = (group.dataset.names || '').split(' ').filter(Boolean);
+      const inner = group.firstElementChild;
+      const free = group.dataset.el !== 'text';
+      const elements = Object.fromEntries(names.map(name => [name, inner.querySelector(`.label-${name}`)]));
+      const gap = parseFloat(getComputedStyle(inner).rowGap) || 0;
+      let remaining = group.clientHeight - gap * Math.max(0, names.length - 1);
+      const ordered = FIT_PRIORITY.filter(name => names.includes(name));
+      const order = [...ordered.filter(name => target[name].fontSize), ...ordered.filter(name => !target[name].fontSize)];
+      const done = new Set();
+      const truncated = [];
+      order.forEach(name => {
+        const config = target[name];
+        const limits = FONT_LIMITS[name];
+        // Коментар залишає щонайменше один рядок відділенню, яке ще не розміщене.
+        const reserve = name === 'comment' && names.includes('department') && !done.has('department')
+          ? ptToPx(FONT_LIMITS.department.fallbackMin) * 1.15 : 0;
+        const complete = fitText(elements[name], {
+          fixed: config.fontSize,
+          max: free ? limits.freeMax : limits.max,
+          min: limits.min,
+          fallbackMin: limits.fallbackMin,
+          preferredLines: limits.preferredLines,
+          maxLines: config.maxLines > 0 ? config.maxLines : Infinity,
+          maxHeight: remaining - reserve
         });
-      };
-      const wholeWords = sizeFor('normal');
-      const anywhere = sizeFor('anywhere');
-      const useWholeWords = wholeWords !== null && (anywhere === null || wholeWords >= anywhere * 0.7);
-      const size = useWholeWords ? wholeWords : anywhere;
-      department.style.overflowWrap = useWholeWords ? 'normal' : 'anywhere';
-      if (size !== null) {
-        department.style.fontSize = `${size}pt`;
-        return;
-      }
-      const lineHeightRatio = parseFloat(getComputedStyle(department).lineHeight) / parseFloat(getComputedStyle(department).fontSize) || 1.15;
-      for (let value = LABEL_FONT.departmentMin; value >= LABEL_FONT.departmentClampMin; value -= LABEL_FONT.step) {
-        const lines = Math.min(2, Math.floor(maxHeight / (ptToPx(value) * lineHeightRatio)));
-        if (lines >= 1) {
-          department.style.fontSize = `${value}pt`;
-          department.style.setProperty('--department-lines', lines);
-          department.classList.add('is-clamped');
-          return;
-        }
-      }
-      department.style.display = 'none';
+        done.add(name);
+        if (!complete) truncated.push(name);
+        remaining -= isShown(elements[name]) ? elements[name].offsetHeight : -gap;
+      });
+      return truncated;
     }
 
-    function fitLabelTypography() {
-      labelsGrid.querySelectorAll('.print-label').forEach(label => {
-        const textBox = label.querySelector('.label-text-box');
-        const textBlock = label.querySelector('.label-text');
-        const department = label.querySelector('.label-department');
-        const id = label.querySelector('.label-id');
-        const comment = label.querySelector('.label-comment');
-        if (!textBox || !textBlock || !department || !id) return;
-        const height = textBox.clientHeight;
-        const gap = parseFloat(getComputedStyle(textBlock).rowGap) || 0;
+    function fitLabel(label, target = layout) {
+      const truncated = [];
+      label.querySelectorAll('.label-box').forEach(group => truncated.push(...fitTextGroup(group, target)));
+      return truncated;
+    }
 
-        fitIdFont(id);
-        let used = id.offsetHeight;
-        if (isShown(comment)) {
-          // Мінімальний запас під один рядок відділення, решту висоти може взяти коментар.
-          const departmentReserve = ptToPx(LABEL_FONT.departmentClampMin) * 1.15 + gap;
-          const commentFits = fitCommentFont(comment, height - used - gap - departmentReserve);
-          if (!commentFits) commentFitWarning.classList.remove('hidden');
-          if (isShown(comment)) used += gap + comment.offsetHeight;
-        }
-        fitDepartmentFont(department, height - used - gap);
+    function renderPrintLabels() {
+      clearTimeout(printRenderTimer);
+      printRenderTimer = 0;
+      labelsGrid.replaceChildren(...displayedCartridges.map(cartridge => makeLabel(cartridge)));
+      applyPrintSettings();
+      printOutput.classList.toggle('hidden', displayedCartridges.length === 0);
+      labelActions.classList.toggle('hidden', displayedCartridges.length === 0);
+      let commentTruncated = false;
+      labelsGrid.querySelectorAll('.print-label').forEach(label => {
+        if (fitLabel(label).includes('comment')) commentTruncated = true;
       });
+      commentFitWarning.classList.toggle('hidden', !commentTruncated);
+      labelCount.textContent = `Наклейок підготовлено: ${displayedCartridges.length}.`;
+    }
+
+    function schedulePrintRender() {
+      if (!displayedCartridges.length) return;
+      clearTimeout(printRenderTimer);
+      printRenderTimer = setTimeout(renderPrintLabels, 150);
     }
 
     function showLabels(cartridges, idsForSummary = []) {
@@ -408,13 +651,294 @@
       } else {
         createdIdsPanel.classList.add('hidden');
       }
-      labelsGrid.replaceChildren();
-      cartridges.forEach(cartridge => labelsGrid.append(makeLabel(cartridge)));
+      renderPrintLabels();
+      renderPreview();
+    }
+
+    // ---------- Редактор макету ----------
+    // Прев'ю: наклейка партії з коментарем (якщо коментар показується), інакше перша; без партії — приклад.
+    function previewCartridge() {
+      if (!displayedCartridges.length) return SAMPLE_CARTRIDGE;
+      const withComment = displayedCartridges.find(cartridge => String(cartridge.comment || '').trim());
+      return (layout && layout.comment.visible && withComment) || displayedCartridges[0];
+    }
+
+    function renderPreview() {
+      if (!printSettings.open || !layout) return;
+      const label = makeLabel(previewCartridge(), layout, { preview: true });
+      const frame = document.createElement('div');
+      frame.className = 'layout-frame';
+      frame.style.width = `${layout.width * editorScale}mm`;
+      frame.style.height = `${layout.height * editorScale}mm`;
+      frame.style.setProperty('--layout-scale', editorScale);
+      frame.append(label);
+      layoutStage.replaceChildren(frame);
+      const truncated = fitLabel(label);
+      label.querySelectorAll('[data-el]').forEach(element => element.classList.toggle('is-selected', element.dataset.el === selectedElement));
+      const source = displayedCartridges.length ? `наклейка партії ${previewCartridge().id}` : 'приклад';
+      const notes = [`Масштаб ${editorScale}× · ${layout.width}×${layout.height} мм · ${source}`];
+      if (truncated.length) notes.push(`обрізано з «…»: ${truncated.map(name => ELEMENT_TITLES[name].toLowerCase()).join(', ')}`);
+      layoutStageNote.textContent = notes.join(' · ');
+    }
+
+    function updateLayoutStatus() {
+      const size = `${layout.width}×${layout.height} мм`;
+      const current = JSON.stringify(layout);
+      if (savedLayoutJson && savedLayoutJson === current) layoutStatus.textContent = `Макет для ${size} збережено.`;
+      else if (!savedLayoutJson && layoutsEqual(layout, defaultLayout(layout.width, layout.height, layout.comment.visible))) layoutStatus.textContent = `Типовий макет для ${size}.`;
+      else layoutStatus.textContent = `Є незбережені зміни для ${size}.`;
+    }
+
+    function syncStaticControls() {
+      visibilityInputs.forEach(input => { input.checked = Boolean(layout[input.dataset.layoutVisible].visible); });
+      layoutRotateInput.checked = layout.rotateText;
+      layoutTabs.querySelectorAll('[data-layout-select]').forEach(button => {
+        const active = button.dataset.layoutSelect === selectedElement;
+        button.classList.toggle('is-active', active);
+        button.setAttribute('aria-selected', String(active));
+      });
+    }
+
+    // Кожна зміна: межі → прев'ю → (з затримкою) наклейки для друку → статус.
+    function changeLayout(mutate, { rebuildControls = false } = {}) {
+      mutate(layout);
+      clampLayout(layout);
+      renderPreview();
+      schedulePrintRender();
+      updateLayoutStatus();
+      syncStaticControls();
+      if (rebuildControls) renderControls();
+    }
+
+    function fieldId(name) {
+      return `layout-field-${selectedElement}-${name}`;
+    }
+
+    function numberField(label, name, value, min, max, step, onChange, { disabled = false, range = true } = {}) {
+      const wrap = document.createElement('div');
+      wrap.className = 'layout-field';
+      const caption = document.createElement('label');
+      caption.htmlFor = fieldId(name);
+      caption.textContent = label;
+      const controls = document.createElement('div');
+      controls.className = 'layout-field-inputs';
+      const number = document.createElement('input');
+      number.type = 'number';
+      number.id = fieldId(name);
+      Object.assign(number, { min, max, step, value, disabled });
+      const inputs = [number];
+      if (range) {
+        const slider = document.createElement('input');
+        slider.type = 'range';
+        slider.setAttribute('aria-label', label);
+        Object.assign(slider, { min, max, step, value, disabled });
+        inputs.unshift(slider);
+      }
+      inputs.forEach(input => input.addEventListener('input', () => {
+        if (input.value === '' || !Number.isFinite(Number(input.value))) return;
+        inputs.forEach(other => { if (other !== input) other.value = input.value; });
+        onChange(Number(input.value));
+      }));
+      // Після обмеження межами показати фактичне значення.
+      number.addEventListener('change', () => renderControls());
+      controls.append(...inputs);
+      wrap.append(caption, controls);
+      return wrap;
+    }
+
+    function checkField(label, name, checked, onChange) {
+      const wrap = document.createElement('label');
+      wrap.className = 'check-row layout-check';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.id = fieldId(name);
+      input.checked = checked;
+      input.addEventListener('change', () => onChange(input.checked));
+      const text = document.createElement('span');
+      text.textContent = label;
+      wrap.append(input, text);
+      return wrap;
+    }
+
+    function boxFields(item, disabled = false) {
+      const { width, height } = layout;
+      return [
+        numberField('X, мм', 'x', item.x, 0, width, 0.1, value => changeLayout(() => { item.x = value; }), { disabled }),
+        numberField('Y, мм', 'y', item.y, 0, height, 0.1, value => changeLayout(() => { item.y = value; }), { disabled }),
+        numberField('Ширина, мм', 'w', item.w, 1, width, 0.1, value => changeLayout(() => { item.w = value; }), { disabled }),
+        numberField('Висота, мм', 'h', item.h, 1, height, 0.1, value => changeLayout(() => { item.h = value; }), { disabled })
+      ];
+    }
+
+    function renderControls() {
+      if (!layout) return;
+      syncStaticControls();
+      const name = selectedElement;
+      const item = layout[name];
+      const fields = [];
+      const heading = document.createElement('h4');
+      heading.textContent = ELEMENT_TITLES[name];
+      if (name === 'qr') {
+        fields.push(checkField('Показувати QR', 'visible', item.visible, value => changeLayout(() => { item.visible = value; })));
+        fields.push(numberField('X, мм', 'x', item.x, 0, layout.width, 0.1, value => changeLayout(() => { item.x = value; })));
+        fields.push(numberField('Y, мм', 'y', item.y, 0, layout.height, 0.1, value => changeLayout(() => { item.y = value; })));
+        fields.push(numberField('Розмір QR, мм (плюс тиха зона 1.6 мм з кожного боку)', 'size', item.size, 5, maxQrSize(layout), 0.1,
+          value => changeLayout(() => { item.size = value; })));
+      } else if (name === 'text') {
+        const hint = document.createElement('p');
+        hint.className = 'muted';
+        hint.textContent = 'Спільна область для текстових елементів без окремого положення. Тут діє пріоритет: ID → повний коментар → відділення з «…».';
+        fields.push(hint, ...boxFields(item));
+      } else {
+        fields.push(checkField(`Показувати: ${ELEMENT_TITLES[name].toLowerCase()}`, 'visible', item.visible, value => changeLayout(() => { item.visible = value; })));
+        fields.push(checkField('Окреме положення (інакше — у текстовому блоці)', 'free', item.free, value => changeLayout(() => {
+          if (value) detachToFreeBox(name); else item.free = false;
+        }, { rebuildControls: true })));
+        fields.push(...boxFields(item, !item.free));
+        const autoFont = !item.fontSize;
+        fields.push(checkField('Кегль автоматично', 'auto', autoFont, value => changeLayout(() => {
+          item.fontSize = value ? null : currentPreviewFontSize(name);
+        }, { rebuildControls: true })));
+        fields.push(numberField('Кегль, pt', 'fontSize', item.fontSize || currentPreviewFontSize(name), 4, 36, 0.25,
+          value => changeLayout(() => { item.fontSize = value; }), { disabled: autoFont }));
+        const alignWrap = document.createElement('div');
+        alignWrap.className = 'layout-field';
+        const alignLabel = document.createElement('label');
+        alignLabel.htmlFor = fieldId('align');
+        alignLabel.textContent = 'Вирівнювання';
+        const alignSelect = document.createElement('select');
+        alignSelect.id = fieldId('align');
+        Object.entries(ALIGNMENTS).forEach(([value, text]) => alignSelect.add(new Option(text, value, false, value === item.align)));
+        alignSelect.addEventListener('change', () => changeLayout(() => { item.align = alignSelect.value; }));
+        alignWrap.append(alignLabel, alignSelect);
+        fields.push(alignWrap);
+        fields.push(numberField('Макс. рядків (0 — без обмеження)', 'maxLines', item.maxLines, 0, 10, 1,
+          value => changeLayout(() => { item.maxLines = value; }), { range: false }));
+      }
+      layoutControls.replaceChildren(heading, ...fields);
+    }
+
+    function previewElement(name) {
+      return layoutStage.querySelector(`.label-${name}`);
+    }
+
+    function currentPreviewFontSize(name) {
+      const element = previewElement(name);
+      const size = element ? parseFloat(element.style.fontSize) : NaN;
+      return Number.isFinite(size) ? size : FONT_LIMITS[name].max;
+    }
+
+    // Переводить елемент із текстового блоку в окрему область саме там, де він зараз видний у прев'ю.
+    function detachToFreeBox(name) {
+      const item = layout[name];
+      const element = previewElement(name);
+      const label = layoutStage.querySelector('.print-label');
+      if (element && label && isShown(element)) {
+        const rect = element.getBoundingClientRect();
+        const labelRect = label.getBoundingClientRect();
+        const factor = editorScale * MM_TO_PX;
+        Object.assign(item, {
+          x: (rect.left - labelRect.left) / factor,
+          y: (rect.top - labelRect.top) / factor,
+          w: rect.width / factor,
+          h: Math.max(1, rect.height / factor)
+        });
+      } else {
+        Object.assign(item, stackedTextBoxes(layout.text, layout.rotateText)[name]);
+      }
+      item.free = true;
+    }
+
+    function selectElement(name) {
+      if (selectedElement === name) return;
+      selectedElement = name;
+      layoutStage.querySelectorAll('[data-el]').forEach(element => element.classList.toggle('is-selected', element.dataset.el === name));
+      renderControls();
+    }
+
+    // Перетягування: зсув у пікселях екрана ділиться на масштаб прев'ю й переводиться в мм.
+    layoutStage.addEventListener('pointerdown', event => {
+      const target = event.target.closest('[data-el]');
+      if (!target || !layoutStage.contains(target) || event.button > 0) return;
+      event.preventDefault();
+      const name = target.dataset.el;
+      selectElement(name);
+      const start = { x: event.clientX, y: event.clientY };
+      let origin = null;
+      layoutStage.setPointerCapture(event.pointerId);
+      const move = moveEvent => {
+        const factor = editorScale * MM_TO_PX;
+        if (!origin) {
+          if (Math.hypot(moveEvent.clientX - start.x, moveEvent.clientY - start.y) < 3) return;
+          if (TEXT_ELEMENTS.includes(name) && !layout[name].free) detachToFreeBox(name);
+          origin = { x: layout[name].x, y: layout[name].y };
+        }
+        layout[name].x = round1(origin.x + (moveEvent.clientX - start.x) / factor);
+        layout[name].y = round1(origin.y + (moveEvent.clientY - start.y) / factor);
+        clampLayout(layout);
+        renderPreview();
+      };
+      const finish = () => {
+        layoutStage.removeEventListener('pointermove', move);
+        layoutStage.removeEventListener('pointerup', finish);
+        layoutStage.removeEventListener('pointercancel', finish);
+        if (layoutStage.hasPointerCapture(event.pointerId)) layoutStage.releasePointerCapture(event.pointerId);
+        if (origin) changeLayout(() => {}, { rebuildControls: true });
+      };
+      layoutStage.addEventListener('pointermove', move);
+      layoutStage.addEventListener('pointerup', finish);
+      layoutStage.addEventListener('pointercancel', finish);
+    });
+
+    layoutTabs.addEventListener('click', event => {
+      const button = event.target.closest('[data-layout-select]');
+      if (button) selectElement(button.dataset.layoutSelect);
+    });
+    visibilityInputs.forEach(input => input.addEventListener('change', () => changeLayout(target => {
+      target[input.dataset.layoutVisible].visible = input.checked;
+    }, { rebuildControls: true })));
+    layoutRotateInput.addEventListener('change', () => changeLayout(target => { target.rotateText = layoutRotateInput.checked; }));
+    layoutScaleSelect.addEventListener('change', () => {
+      editorScale = Number(layoutScaleSelect.value) || 4;
       applyPrintSettings();
-      printOutput.classList.toggle('hidden', cartridges.length === 0);
-      labelActions.classList.toggle('hidden', cartridges.length === 0);
-      if (cartridges.length) fitLabelTypography();
-      labelCount.textContent = `Наклейок підготовлено: ${cartridges.length}.`;
+      renderPreview();
+    });
+    printSettings.addEventListener('toggle', () => {
+      if (printSettings.open) { renderPreview(); renderControls(); }
+    });
+    document.querySelector('#layout-save').addEventListener('click', () => {
+      try {
+        localStorage.setItem(layoutKey(layout.width, layout.height), JSON.stringify(layout));
+        savedLayoutJson = JSON.stringify(layout);
+        updateLayoutStatus();
+      } catch (_) {
+        layoutStatus.textContent = 'Не вдалося зберегти макет у цьому браузері.';
+      }
+    });
+    document.querySelector('#layout-reset').addEventListener('click', () => {
+      const fresh = defaultLayout(layout.width, layout.height, layout.comment.visible);
+      changeLayout(target => {
+        Object.keys(target).forEach(key => delete target[key]);
+        Object.assign(target, fresh);
+      }, { rebuildControls: true });
+    });
+
+    // Новий розмір наклейки: збережений для нього макет; інакше типовий (якщо макет не змінювали) або пропорційний перерахунок.
+    function applyLabelSize() {
+      const { width, height } = currentSize();
+      if (layout.width === width && layout.height === height) return;
+      const saved = readSavedLayout(width, height);
+      const commentVisible = layout.comment.visible;
+      if (saved) {
+        layout = normalizeLayout(saved, width, height, commentVisible);
+        savedLayoutJson = JSON.stringify(layout);
+      } else {
+        const untouched = layoutsEqual(layout, defaultLayout(layout.width, layout.height, commentVisible));
+        layout = untouched ? defaultLayout(width, height, commentVisible) : scaleLayout(layout, width, height);
+        savedLayoutJson = '';
+      }
+      updateLayoutStatus();
+      renderControls();
     }
 
     function parseIdInput(source) {
@@ -578,17 +1102,20 @@
       }
     });
 
-    document.querySelector('#print-button').addEventListener('click', () => window.print());
-    Object.values(settingInputs).forEach(input => input.addEventListener('change', () => {
-      if (!input.reportValidity()) return;
-      applyPrintSettings();
-      if (displayedCartridges.length) showLabels(displayedCartridges, displayedIdsSummary);
-    }));
-    printCommentInput.addEventListener('change', () => {
-      applyPrintSettings();
-      if (displayedCartridges.length) showLabels(displayedCartridges, displayedIdsSummary);
+    document.querySelector('#print-button').addEventListener('click', () => {
+      if (printRenderTimer) renderPrintLabels(); // Друк завжди з поточним макетом.
+      window.print();
     });
+    Object.entries(settingInputs).forEach(([key, input]) => input.addEventListener('change', () => {
+      if (!input.reportValidity()) return;
+      if (key === 'width' || key === 'height') applyLabelSize();
+      applyPrintSettings();
+      renderPreview();
+      if (displayedCartridges.length) renderPrintLabels();
+    }));
     readPrintSettings();
+    updateLayoutStatus();
+    syncStaticControls();
     const reprintId = new URLSearchParams(window.location.search).get('reprint');
     if (reprintId && normalizeId(reprintId)) {
       reprintIdsInput.value = normalizeId(reprintId);
