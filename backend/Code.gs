@@ -29,13 +29,21 @@ const LOGIN_MAX_FAILURES = 5;
 const ID_WIDTH = 6;
 
 function doGet(e) {
-  return routeRequest_(e && e.parameter ? e.parameter : {});
+  const params = e && e.parameter ? e.parameter : {};
+  if (DEBUG_TIMING || params.debug === 'true' || params.debug === '1') perfBegin_('GET', Date.now());
+  return routeRequest_(params);
 }
 
 function doPost(e) {
+  const receivedAt = Date.now();
   let payload = {};
   try {
     payload = e && e.postData && e.postData.contents ? JSON.parse(e.postData.contents) : {};
+    // Заміри збираються лише при DEBUG_TIMING або для запиту з debug: true; інакше накладних витрат немає.
+    if (DEBUG_TIMING || (payload && payload.debug === true)) {
+      perfBegin_('POST', receivedAt);
+      perf_.lines.push({ label: 'розбір JSON запиту', depth: 0, at: 0, ms: Date.now() - receivedAt });
+    }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throw new Error('Тіло запиту має бути JSON-об’єктом.');
     }
@@ -48,10 +56,11 @@ function doPost(e) {
 function routeRequest_(request) {
   try {
     const action = String(request.action || '').trim();
+    perfLabel_(action);
     let result;
     if (action === 'login') result = login_(request);
     else {
-      const session = requireSession_(request.token);
+      const session = perfTime_('перевірка сесії', function() { return requireSession_(request.token); });
       if (action === 'logout') result = logout_(session);
       else if (action === 'whoAmI') result = { ok: true, name: session.name };
       else if (action === 'getLists') result = getLists_();
@@ -76,17 +85,21 @@ function routeRequest_(request) {
       else if (action === 'getRefills') result = getRefills_(request);
       else throw new Error('Невідома дія: ' + action);
     }
-    return jsonResponse_(result);
+    return jsonResponse_(withPerf_(result, request));
   } catch (error) {
     if (error && error.code === 'wrongStage') {
-      return jsonResponse_({ ok: false, code: 'wrongStage', currentStatus: error.currentStatus, error: error.message });
+      return jsonResponse_(withPerf_({ ok: false, code: 'wrongStage', currentStatus: error.currentStatus, error: error.message }, request));
     }
-    return jsonResponse_({ ok: false, error: safeErrorMessage_(error) });
+    return jsonResponse_(withPerf_({ ok: false, error: safeErrorMessage_(error) }, request));
+  } finally {
+    perfEnd_();
   }
 }
 
 function jsonResponse_(value) {
-  return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
+  return perfTime_('JSON-відповідь (stringify)', function() {
+    return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
+  });
 }
 
 function safeErrorMessage_(error) {
@@ -101,13 +114,13 @@ function getSpreadsheet_() {
   if (spreadsheet_) return spreadsheet_;
   const id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
   if (!id) throw new Error('Не налаштовано Script Property SPREADSHEET_ID.');
-  spreadsheet_ = SpreadsheetApp.openById(id);
+  spreadsheet_ = perfTime_('SpreadsheetApp.openById', function() { return SpreadsheetApp.openById(id); });
   return spreadsheet_;
 }
 
 function getSheet_(name) {
   if (sheetsByName_[name]) return sheetsByName_[name];
-  const sheet = getSpreadsheet_().getSheetByName(name);
+  const sheet = perfTime_('getSheetByName «' + name + '»', function() { return getSpreadsheet_().getSheetByName(name); });
   if (!sheet) throw new Error('Не знайдено аркуш «' + name + '».');
   sheetsByName_[name] = sheet;
   return sheet;
@@ -268,8 +281,9 @@ function logout_(session) {
 
 function withScriptLock_(callback) {
   const lock = LockService.getScriptLock();
-  lock.waitLock(30000);
-  try { return callback(); } finally { lock.releaseLock(); }
+  perfTime_('LockService.waitLock', function() { lock.waitLock(30000); });
+  try { return perfTime_('робота під локом', callback); }
+  finally { perfTime_('LockService.releaseLock', function() { lock.releaseLock(); }); }
 }
 
 function ensureHeader_(sheet, expected) {
@@ -319,7 +333,8 @@ function directoryActiveValue_(value) {
 
 function getDirectoryLists_() {
   const cache = CacheService.getScriptCache();
-  const cached = cache.get(LISTS_CACHE_KEY);
+  const cached = perfTime_('CacheService.get довідників', function() { return cache.get(LISTS_CACHE_KEY); });
+  perfNote_(cached ? 'довідники: кеш HIT' : 'довідники: кеш MISS → читання аркушів');
   if (cached) {
     try {
       const parsed = JSON.parse(cached);
@@ -327,15 +342,17 @@ function getDirectoryLists_() {
     } catch (_) { /* Refresh a malformed or old cache value. */ }
     cache.remove(LISTS_CACHE_KEY);
   }
-  const prices = bodyValues_(getSheet_(SHEETS.prices), 5).filter(function(row) {
+  const prices = perfTime_('читання «Довідник цін»', function() { return bodyValues_(getSheet_(SHEETS.prices), 5); }).filter(function(row) {
     return String(row[0] || '').trim();
   }).map(function(row) {
     return { name: String(row[0]).trim(), refill: row[1], service: row[2], refillAndService: row[3], active: directoryActiveValue_(row[4]) };
   });
-  const departments = bodyValues_(getSheet_(SHEETS.departments), 2).filter(function(row) { return String(row[0] || '').trim(); })
+  const departments = perfTime_('читання «Відділи»', function() { return bodyValues_(getSheet_(SHEETS.departments), 2); }).filter(function(row) { return String(row[0] || '').trim(); })
     .map(function(row) { return { name: String(row[0]).trim(), active: directoryActiveValue_(row[1]) }; });
   const result = { prices: prices, departments: departments };
-  try { cache.put(LISTS_CACHE_KEY, JSON.stringify(result), LISTS_CACHE_SECONDS); } catch (_) { /* Return uncached lists if the cache is full. */ }
+  perfTime_('CacheService.put довідників', function() {
+    try { cache.put(LISTS_CACHE_KEY, JSON.stringify(result), LISTS_CACHE_SECONDS); } catch (_) { /* Return uncached lists if the cache is full. */ }
+  });
   return result;
 }
 
@@ -573,23 +590,20 @@ function registerCartridges_(request) {
     if (comment.length > 100) throw new Error('Коментар має містити не більше 100 символів.');
     if (!Number.isInteger(qty) || qty < 1) throw new Error('Кількість має бути додатним цілим числом.');
 
-    const startedAt = Date.now();
-    const timings = {};
     // Довідники беруться з CacheService (getDirectoryLists_), аркуші читаються лише при промаху кешу.
-    const lists = getLists_();
+    const lists = perfTime_('довідники (getLists_)', getLists_);
     if (!lists.prices.some(function(item) { return item.name === name; })) throw new Error('Найменування відсутнє у довіднику цін.');
     if (lists.departments.indexOf(department) === -1) throw new Error('Відділ відсутній у довіднику відділів.');
-    timings.lists = Date.now() - startedAt;
 
     const properties = PropertiesService.getScriptProperties();
     const sheet = getSheet_(SHEETS.cartridges);
-    ensureHeaderCached_(sheet, HEADERS.cartridges);
-    timings.header = Date.now() - startedAt - timings.lists;
-    const lastCartridgeRow = sheet.getLastRow();
+    perfTime_('перевірка заголовків «Картриджі»', function() { ensureHeaderCached_(sheet, HEADERS.cartridges); });
+    const lastCartridgeRow = perfTime_('getLastRow «Картриджі»', function() { return sheet.getLastRow(); });
     // Одне пакетне читання колонки ID: страховка, якщо лічильник відстав від ручних правок аркуша.
-    const existingIds = lastCartridgeRow < 2 ? [] : sheet.getRange(2, 1, lastCartridgeRow - 1, 1).getValues();
-    timings.readIds = Date.now() - startedAt - timings.lists - timings.header;
-    const storedCounter = properties.getProperty('CARTRIDGE_COUNTER');
+    const existingIds = perfTime_('читання колонки ID «Картриджі» (' + Math.max(lastCartridgeRow - 1, 0) + ' рядків)', function() {
+      return lastCartridgeRow < 2 ? [] : sheet.getRange(2, 1, lastCartridgeRow - 1, 1).getValues();
+    });
+    const storedCounter = perfTime_('читання лічильника (Script Properties)', function() { return properties.getProperty('CARTRIDGE_COUNTER'); });
     let counter = storedCounter === null ? 0 : Number(storedCounter);
     if (!Number.isSafeInteger(counter) || counter < 0) throw new Error('Некоректний лічильник ID у Script Properties.');
     existingIds.forEach(function(row) {
@@ -607,16 +621,13 @@ function registerCartridges_(request) {
       cartridges.push(cartridge);
       rows.push([id, name, department, now, 'на складі', now, comment]);
     }
-    const writeStartedAt = Date.now();
     const firstRow = Math.max(lastCartridgeRow, 1) + 1;
-    sheet.getRange(firstRow, 1, rows.length, 1).setNumberFormat('@');
-    sheet.getRange(firstRow, 1, rows.length, HEADERS.cartridges.length).setValues(rows);
-    properties.setProperty('CARTRIDGE_COUNTER', String(counter + qty));
+    perfNote_('qty=' + qty);
+    perfTime_('setNumberFormat @ для нових ID', function() { sheet.getRange(firstRow, 1, rows.length, 1).setNumberFormat('@'); });
+    perfTime_('setValues нових рядків', function() { sheet.getRange(firstRow, 1, rows.length, HEADERS.cartridges.length).setValues(rows); });
+    perfTime_('запис лічильника (Script Properties)', function() { properties.setProperty('CARTRIDGE_COUNTER', String(counter + qty)); });
     invalidateCartridgeListCache_();
-    timings.write = Date.now() - writeStartedAt;
-    timings.total = Date.now() - startedAt;
-    console.log('registerCartridges qty=' + qty + ' timings=' + JSON.stringify(timings));
-    return { ok: true, ids: ids, cartridges: cartridges, timings: timings };
+    return { ok: true, ids: ids, cartridges: cartridges };
   });
 }
 
@@ -830,15 +841,21 @@ function scan_(request, userName) {
     const now = new Date();
     if (stageKey === 'B') {
       const cycleId = 'CYCLE-' + Utilities.getUuid();
-      refillSheet.appendRow([cycleId, id, cartridge.row[1], cartridge.row[2], '', now, String(request.workType).trim(), workPrice, '', '', userName, '']);
+      perfTime_('appendRow «Заправки» (новий цикл)', function() {
+        refillSheet.appendRow([cycleId, id, cartridge.row[1], cartridge.row[2], '', now, String(request.workType).trim(), workPrice, '', '', userName, '']);
+      });
     } else {
       const cycle = findLatestCycle_(refillSheet, id);
       if (!cycle) throw new Error('Не знайдено відкритий цикл картриджа.');
-      if (stageKey === 'C') refillSheet.getRange(cycle.rowNumber, 9).setValue(now);
-      else refillSheet.getRange(cycle.rowNumber, 10).setValue(now);
+      perfTime_('setValue дати в «Заправки»', function() {
+        if (stageKey === 'C') refillSheet.getRange(cycle.rowNumber, 9).setValue(now);
+        else refillSheet.getRange(cycle.rowNumber, 10).setValue(now);
+      });
     }
 
-    cartridgeSheet.getRange(cartridge.rowNumber, 5, 1, 2).setValues([[stage.after, now]]);
+    perfTime_('setValues статусу в «Картриджі»', function() {
+      cartridgeSheet.getRange(cartridge.rowNumber, 5, 1, 2).setValues([[stage.after, now]]);
+    });
     appendJournal_({
       at: now, id: id, action: stage.action, before: currentStatus, after: stage.after,
       user: userName, comment: '', source: 'скан'
@@ -1393,7 +1410,9 @@ function appendJournal_(event) {
   const sheet = getSheet_(SHEETS.journal);
   ensureHeader_(sheet, JOURNAL_HEADERS);
   const id = event.id === '—' ? '—' : normalizeId_(event.id);
-  sheet.appendRow([event.at, id, event.action, event.before, event.after, event.user, event.comment, event.source]);
+  perfTime_('appendRow «Журнал»', function() {
+    sheet.appendRow([event.at, id, event.action, event.before, event.after, event.user, event.comment, event.source]);
+  });
   invalidateCartridgeListCache_();
 }
 
@@ -1698,3 +1717,73 @@ function testDirectoryBackendStage6() {
     });
   }
 }
+
+// ===== Тимчасова діагностика швидкодії. У продакшні DEBUG_TIMING = false. =====
+// DEBUG_TIMING = true: кожен запит пише [perf] у лог (Apps Script → «Виконання» → doPost).
+// Незалежно від прапорця запит із debug: true отримує ті самі кроки в полі _perf відповіді.
+const DEBUG_TIMING = true;
+let perf_ = null;
+
+function perfBegin_(label, startedAt) {
+  if (perf_) return;
+  perf_ = { label: label, t0: startedAt || Date.now(), depth: 0, lines: [] };
+}
+
+// Додає _perf поверх звичайної відповіді лише для запиту з debug: true (копія, оригінал не змінюється).
+function withPerf_(value, request) {
+  const debug = request && (request.debug === true || request.debug === 'true' || request.debug === '1');
+  if (!perf_ || !debug || !value || typeof value !== 'object') return value;
+  const entries = perf_.lines.map(function(line) {
+    return { step: line.label, ms: line.ms, at: line.at, depth: line.depth };
+  });
+  entries.push({ step: 'усього на сервері до JSON-відповіді', ms: Date.now() - perf_.t0, at: 0, depth: 0 });
+  return Object.assign({}, value, { _perf: entries });
+}
+
+function perfLabel_(label) {
+  if (perf_) perf_.label = label || perf_.label;
+}
+
+function perfNote_(text) {
+  if (perf_) perf_.lines.push({ label: text, depth: perf_.depth, at: Date.now() - perf_.t0, ms: null });
+}
+
+function perfTime_(label, fn) {
+  if (!perf_) return fn();
+  const startedAt = Date.now();
+  const line = { label: label, depth: perf_.depth, at: startedAt - perf_.t0, ms: 0 };
+  perf_.lines.push(line);
+  perf_.depth++;
+  try { return fn(); }
+  finally { line.ms = Date.now() - startedAt; perf_.depth--; }
+}
+
+function perfEnd_() {
+  if (!perf_) return;
+  const run = perf_;
+  perf_ = null;
+  if (!DEBUG_TIMING) return;
+  const body = run.lines.map(function(line) {
+    return new Array(line.depth + 2).join('  ') + line.label + (line.ms === null ? '' : ': ' + line.ms + ' мс');
+  }).join('\n');
+  console.log('[perf] ' + run.label + ' — усього ' + (Date.now() - run.t0) + ' мс\n' + body);
+}
+
+// Обгортає допоміжні функції таймером ззовні, не змінюючи їхнього коду.
+// Обгортки ввімкнені завжди: без активного заміру (perf_ = null) вони одразу викликають оригінал.
+(function wrapForTiming_() {
+  const root = globalThis;
+  [
+    'cachedSession_', 'requireSessionFromSheet_', 'getLists_', 'getDirectoryLists_', 'ensureHeader_', 'ensureHeaderCached_',
+    'findCartridge_', 'latestJournalForId_', 'findLatestCycle_', 'appendJournal_', 'pricesForName_',
+    'invalidateCartridgeListCache_', 'invalidateStatsCache_', 'getCountsValues_'
+  ].forEach(function(name) {
+    const original = root[name];
+    if (typeof original !== 'function') return;
+    root[name] = function() {
+      const args = arguments;
+      if (!perf_) return original.apply(null, args);
+      return perfTime_(name, function() { return original.apply(null, args); });
+    };
+  });
+})();

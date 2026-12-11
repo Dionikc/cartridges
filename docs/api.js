@@ -82,9 +82,36 @@ function redirectToLogin() {
   }
 }
 
-export async function call(action, data = {}) {
+// ТИМЧАСОВО (діагностика швидкодії): ?debug=1 на scan.html або cards.html вмикає debug для всіх викликів сторінки.
+const DEBUG_PAGES = ['scan.html', 'cards.html'];
+const PAGE_DEBUG = (() => {
+  try {
+    const page = window.location.pathname.split('/').pop();
+    return DEBUG_PAGES.includes(page) && new URLSearchParams(window.location.search).get('debug') === '1';
+  } catch (_) { return false; }
+})();
+if (PAGE_DEBUG) console.info('[API] debug увімкнено через ?debug=1: кожна відповідь міститиме _perf.');
+
+function printPerf(action, perf, clientMs) {
+  if (!Array.isArray(perf)) { console.info(`[perf] ${action}: сервер не повернув _perf (старий деплой?) · клієнт ${clientMs} мс`); return; }
+  console.groupCollapsed(`[perf] ${action} · клієнт (fetch + JSON) ${clientMs} мс`);
+  console.table(perf.map(entry => ({
+    'крок': `${'  '.repeat(Number(entry.depth) || 0)}${entry.step}`,
+    'мс': entry.ms,
+    'від початку, мс': entry.at
+  })));
+  console.groupEnd();
+}
+
+// Третій аргумент { debug: true } (або data.debug === true) просить у бекенду поле _perf.
+export async function call(action, data = {}, options = {}) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new TypeError('Параметри API мають бути об’єктом.');
+  }
+  const debug = PAGE_DEBUG || (options && options.debug === true) || data.debug === true;
+  if (Object.prototype.hasOwnProperty.call(data, 'debug')) {
+    data = { ...data };
+    delete data.debug;
   }
   const reservedFields = ['action', 'token'];
   const conflictingField = reservedFields.find(key => Object.prototype.hasOwnProperty.call(data, key));
@@ -97,12 +124,13 @@ export async function call(action, data = {}) {
     throw new Error('Спочатку вкажіть URL Apps Script у docs/config.js (адреса має закінчуватися на /exec).');
   }
   const session = getSession();
+  const startedAt = performance.now();
   let response;
   try {
     response = await fetch(API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({ ...data, token: session ? session.token : null, action })
+      body: JSON.stringify({ ...data, token: session ? session.token : null, ...(debug ? { debug: true } : {}), action })
     });
   } catch (_) {
     throw new Error('Не вдалося з’єднатися з сервером. Перевірте інтернет і URL API.');
@@ -114,6 +142,7 @@ export async function call(action, data = {}) {
   } catch (_) {
     throw new Error('Сервер повернув неочікувану відповідь. Перевірте URL вебзастосунку Apps Script.');
   }
+  if (debug) printPerf(action, result && result._perf, Math.round(performance.now() - startedAt));
   if (!response.ok || result.ok === false) {
     const message = result.error || 'Не вдалося виконати запит.';
     if (action !== 'login' && isSessionError(message)) {

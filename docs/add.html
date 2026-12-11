@@ -1057,7 +1057,7 @@
           qty,
           comment: commentInput.value.trim()
         });
-        console.info(`[perf] registerCartridges qty=${qty}: ${Math.round(performance.now() - registerStartedAt)} мс (усього), бекенд:`, result.timings || '—');
+        console.info(`[perf] registerCartridges qty=${qty}: ${Math.round(performance.now() - registerStartedAt)} мс від кліку до відповіді`);
         let cartridges = Array.isArray(result.cartridges) ? result.cartridges : [];
         if (!cartridges.length && Array.isArray(result.ids)) {
           cartridges = result.ids.map(id => ({
